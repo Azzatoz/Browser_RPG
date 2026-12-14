@@ -455,6 +455,31 @@
       height: 9px;
       accent-color: #dbab62;
     }
+    #panel .topic {
+      display: inline;
+      padding: 0;
+      width: auto;
+      margin: 0;
+      border: none;
+      box-shadow: none;
+      background: none;
+      color: #80d2cf;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      font: inherit;
+      line-height: 1.75;
+    }
+    #panel .topic:hover,
+    #panel .topic.current {
+      color: #ffd799;
+    }
+    .num {
+      font: 12px Arial;
+      color: #c89960;
+    }
+    .topics {
+      margin: 10px auto;
+    }
   </style>
   <canvas id="view"></canvas
   ><canvas id="hud"></canvas>
@@ -1075,7 +1100,7 @@
       return best;
     }
     function label(a) {
-      if (a.type === 'npc') return (a.host ? 'Трактирщик · ' : '') + a.name;
+      if (a.type === 'npc') return (a.host ? 'Трактирщик · ' : a.guard ? 'Стражник · ' : '') + a.name;
       if (a.type === 'gate')
         return { inn: 'Войти в трактир', hut: 'Дом переписчика', crypt: S.dungeon.title }[a.to] || 'Выйти на гряду';
       return a.open != null
@@ -1197,7 +1222,17 @@
         props: [],
         doors: [],
         lights: [],
-        npcs: [],
+        npcs: [
+          {
+            type: 'npc',
+            guard: true,
+            x: 40.45,
+            y: 29.25,
+            look: 41,
+            name: nameOf(r),
+            rumor: 'Из склепа вернулся один рудокоп. Говорит, красные бочки вспыхивают от огня.',
+          },
+        ],
         enemies: [],
         palette: 1,
       };
@@ -2427,6 +2462,13 @@
         coat = host ? 0x8f4a28 : cloth;
       const trunk = group(o, 0, 0.46, 0),
         head = group(trunk, 0, 0.4, 0);
+      if (a.guard) {
+        shape(head, 'cap', 0, 0.119, 0, 0.281, 0.146, 0.269, metal);
+        shape(head, 'hex', 0, 0.062, 0, 0.282, 0.039, 0.266, brass);
+        shape(head, 'gem', 0, 0.193, 0, 0.046, 0.16, 0.25, 0xc43828);
+        box(trunk, 0, 0.151, 0.117, 0.26, 0.25, 0.056, metal);
+        shape(trunk, 'gem', 0, 0.152, 0.152, 0.081, 0.17, 0.029, brass);
+      }
       o.userData.rig = { trunk, head, arms: [], legs: [] };
       shape(o, 'cyl', 0, 0.004, 0, 0.47, 0.004, 0.29, 0x271c23);
       box(trunk, 0, 0.105, -0.069, 0.06, 0.36, 0.065, skin);
@@ -3985,83 +4027,157 @@
         .querySelectorAll('button')
         .forEach((a, i) => (a.onclick = rows[i][1]));
     }
-    function talk(a) {
-      let d = S.dungeon;
-      if (!a.host) return options('talk', a.name, '<p>«' + a.rumor + '»</p>', [['Спасибо', closeDialog]]);
-      let msg = '«Отогрейся у очага, путник».',
-        rows = [];
-      if (!S.quest) {
-        msg =
-          '«Говорят, под старой аркой по ночам звонит колокол. Мёртвые утащили нашу реликвию. Вернёшь её?»<p>' +
-          d.title +
-          ' · ' +
-          d.quest +
-          '</p><p class="note">' +
-          d.items.find((a) => a.type === 'relic')?.desc +
-          '</p>';
-        rows.push([
-          'Принять поручение · ' + d.reward + ' зол.',
-          () => {
-            accept();
-            closeDialog();
-            flush();
-          },
-        ]);
-      }
-      if (S.quest === 2)
-        rows.push([
-          'Передать находку · +' + d.reward + ' зол.',
-          () => {
-            deliver();
-            flush();
-            options(
-              'talk',
-              a.name,
-              '«Вот она, пропажа! Держи своё золото, путник».<p>Получено ' + d.reward + ' зол.</p>',
-              [
-                ['Обсудить следующее поручение', () => talk(a)],
-                ['Вернуться в зал', closeDialog],
-              ],
-            );
-          },
-        ]);
-      // Следующее поручение
-
-      if (S.quest === 3) {
-        let next = generate(S.seed + S.level + 1, Math.min(12, S.level + 1));
-        msg =
-          '<p>«Снова нужна твоя помощь. Принесёшь ещё одну реликвию?»</p>' +
-          next.title +
-          ' · ' +
-          next.quest +
-          '<p class="note">После принятия путь в прежний склеп закроется.</p>';
-        rows.push([
-          'Принять поручение · ' + next.reward + ' зол.',
-          () => {
-            accept();
-            closeDialog();
-            flush();
-          },
-        ]);
-      }
-      rows.push(
-        ['Купить припасы', shop],
-        ['Продать добычу', sell],
-        [
-          'Отдохнуть у огня',
-          () => {
-            let p = S.player;
-            p.hp = p.max;
-            p.fatigue = p.maxFatigue;
-            p.mp = p.mana || 0;
-            closeDialog();
-            note('Вы восстановили силы');
-          },
-        ],
-        ['Уйти', closeDialog],
-      );
-      options('talk', a.name, msg, rows);
+    function topics(a) {
+      let words = ['работа', 'гробница', 'слухи', 'трактир'];
+      if (a.guard) words.push('ночная стража');
+      if (a.topics?.includes('гробница')) words.push('золотой ключ');
+      if (a.topics?.includes('слухи')) words.push('тайник');
+      return words;
     }
+    function answer(a, word) {
+      const d = S.dungeon;
+      switch (word) {
+        case 'работа':
+          return !a.host
+            ? 'Поговори с хозяином таверны. Его зовут ' + S.inn.npcs[0].name + '.'
+            : S.quest === 2
+              ? 'Вижу, ты принёс находку. Покажи её мне.'
+              : S.quest === 3
+                ? 'Ещё одна семья просит вернуть пропажу. Послушаешь?'
+                : 'Мёртвые забрали семейную реликвию. Ищи её в глубине гробницы. За возвращение дам ' +
+                  d.reward +
+                  ' золотых.';
+        case 'гробница':
+          return (
+            d.title +
+            '. Там бродят скелеты. ' +
+            (d.wide ? 'Залы просторны. Стреляй из-за колонн.' : 'Ходы тесны. Встречай их у поворота.') +
+            ' Двери усыпальницы заперты.'
+          );
+        case 'золотой ключ':
+          return (
+            'Ключ ищи ' +
+            (d.items.find((o) => o.type === 'key')?.x > d.start.x + 6 ? 'в восточном крыле' : 'на юге') +
+            '. Одним ключом откроешь обе двери.'
+          );
+        case 'слухи':
+          return a.rumor || 'Ночью слышен звон колокола. А ведь на гряде уже сто лет нет звонницы.';
+        case 'трактир':
+          return '«У медного ворона» стоит на западе. У огня можно передохнуть, залечить раны и пополнить припасы.';
+        case 'тайник':
+          return (
+            'От входа иди ' +
+            (d.rooms[9].x < d.start.x ? 'на запад' : 'к северной стене') +
+            '. Присмотрись к боковым дверям.'
+          );
+        case 'ночная стража':
+          return 'Мы дежурим парами. Вчера напарник пропал, а в полночь изнутри постучали его кольцом. Я не открыл.';
+      }
+    }
+    function topic(a, word) {
+      if (typeof a === 'number') a = world().npcs[a];
+      if (typeof a === 'string') a = [...S.inn.npcs, ...S.out.npcs].find((n) => n.name === a);
+      if (!a || !topics(a).includes(word)) return false;
+      a.topics ??= [];
+      if (!a.topics.includes(word)) a.topics.push(word);
+      let reply = answer(a, word);
+      talk(a, word);
+      return reply;
+    }
+    function talk(a, word) {
+      let d = S.dungeon,
+        links = topics(a),
+        actions = [];
+      let intro = a.guard
+        ? 'Дальше начинается мой дозор.'
+        : a.host
+          ? 'Отогрейся у очага, путник.'
+          : 'Тише. Здесь и у стен есть уши.';
+      let sentence = a.host
+        ? 'Тебя интересует {работа}? За грядой есть {гробница}. Ходят {слухи}, что там неспокойно.'
+        : 'Спросишь про {слухи}? Есть и другие темы. Выбирай, что тебе ближе — {гробница} или {работа}.';
+      const link = (k) => '<button class="topic" data-topic="' + k + '">' + k + '</button>';
+      let body = '<p>«' + (word ? answer(a, word) : intro) + '»</p>';
+      if (!word) body += '<p>' + sentence.replace(/\{([^}]+)\}/g, (_, k) => link(k)) + '</p>';
+      body +=
+        '<div class="topics">' +
+        links
+          .filter((k) => word || !sentence.includes('{' + k + '}'))
+          .map(link)
+          .join(' · ') +
+        '</div>';
+      body += '<p class="note">Журнал · ' + (a.topics?.join(' / ') || 'ещё нет записей') + '</p>';
+      if (a.host) {
+        if (word === 'работа' && (S.quest === 0 || S.quest === 3)) {
+          const job = S.quest === 3 ? generate(S.seed + S.level + 1, Math.min(12, S.level + 1)) : d;
+          body +=
+            '<p>' +
+            job.title +
+            ' · ' +
+            job.quest +
+            '<br><small>' +
+            job.items.find((o) => o.type === 'relic').desc +
+            '</small></p>';
+          if (S.quest === 3) body += '<p class="note">Прежний склеп закроется.</p>';
+          actions.push([
+            'Принять поручение · ' + job.reward + ' зол.',
+            () => {
+              accept();
+              closeDialog();
+              flush();
+            },
+          ]);
+        }
+        if (S.quest === 2)
+          actions.push([
+            'Передать находку · +' + d.reward + ' зол.',
+            () => {
+              deliver();
+              flush();
+              options(
+                'talk',
+                a.name,
+                '<p>«Вот она, пропажа! Держи своё золото, путник».</p>Получено ' + d.reward + ' зол.',
+                [
+                  ['Следующее поручение', () => topic(a, 'работа')],
+                  ['Вернуться в зал', closeDialog],
+                ],
+              );
+            },
+          ]);
+        actions.push(
+          ['Купить припасы', () => shop()],
+          ['Продать добычу', sell],
+          [
+            'Отдохнуть у огня',
+            () => {
+              let p = S.player;
+              p.hp = p.max;
+              p.mp = p.mana || 0;
+              p.fatigue = p.maxFatigue;
+              closeDialog();
+              note('Вы восстановили силы');
+            },
+          ],
+        );
+      }
+      actions.push(['Уйти', closeDialog]);
+      dialog(
+        'talk',
+        (a.guard ? 'Стражник · ' : '') + a.name,
+        body + actions.map(([title]) => '<button>' + title + '</button>').join(''),
+      );
+      let i = 0;
+      $('panel')
+        .querySelectorAll('button')
+        .forEach((b, j) => {
+          const k = b.dataset.topic;
+          b.onclick = k ? () => topic(a, k) : actions[i++][1];
+          if (j < 9) b.insertAdjacentHTML('afterbegin', '<span class="num">' + (j + 1) + '</span> ');
+          if (k === word) b.classList.add('current');
+        });
+    }
+
     const prices = { tonic: 8, mana: 9, arrows: 5, helm: 16, chest: 26, boots: 14, gloves: 14, cloak: 18 };
     function shop(msg = '') {
       let p = S.player;
@@ -4520,6 +4636,7 @@
 
     // ===== ТЕСТОВЫЙ ХУК =====
     window.__dbg = {
+      topic,
       skill: (k) => S.player.skills[k],
       chance,
       fps: () => fps,
