@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Угольный край • Под камнем</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080b12;color:#f8e6bf;font:16px/1.45 Georgia,serif;overflow:hidden}
+#view,#hud,#veil{position:fixed;inset:0;width:100%;height:100%}#view{image-rendering:pixelated}#hud{touch-action:none}
+#veil{display:grid;place-items:center;background:#03060bbb;backdrop-filter:blur(3px)}#veil[hidden]{display:none}
+section{position:relative;text-align:center;max-height:94vh;overflow:auto;width:min(486px,96vw);padding:26px 36px 32px;background:radial-gradient(ellipse at top,#27303b,#111520 76%);border:1px solid #deb879;box-shadow:0 12px 70px #000b,inset 0 0 0 4px #11131a,inset 0 0 0 5px #6b5238}
+h1,h2{font-weight:normal;font-size:30px;color:#ffe1a3;margin:8px 0 16px}
+small{font:bold 11px Arial;letter-spacing:2px;color:#d4a869}
+button,input,select{font:inherit;color:#ffe6b4;background:#242630;border:1px solid #826947;cursor:pointer;padding:9px 13px;margin:5px 0;width:100%}
+button:hover,button:focus-visible,button.on{border-color:#f6cb81;background:#40352d;color:#fff4dc}
+button.main{background:linear-gradient(#935128,#60331e);border-color:#d6a157}
+button:disabled{opacity:.5;cursor:default}
+.note,button span{font:14px/1.45 Arial;color:#bbc4cd}button span{display:block}
+input{text-align:center;accent-color:#e6ac58}
+</style>
+<canvas id="view"></canvas><canvas id="hud"></canvas>
+<div id="veil" hidden><section role="dialog" aria-modal="true" id="panel"></section></div>
+<script>
+'use strict'
+// ===== ДАННЫЕ =====
+const ENEMIES={}, WEAPONS={}, SPELLS={}, CLASSES={warrior:{name:'Воин',hp:140,speed:2.55}}, ITEMS={}, QUESTS={}, LOCATIONS={crypt:'Склеп'};
+const N=60,DT=1/60,PI=Math.PI,TAU=PI*2,cos=Math.cos,sin=Math.sin,clamp=(n,a,b)=>Math.max(a,Math.min(n,b)),dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y),cell=(x,y)=>Math.floor(x)+N*Math.floor(y),index=a=>cell(a.x,a.y),center=i=>({x:i%N+.5,y:Math.floor(i/N)+.5}),dirs=[1,N,-1,-N],angle=(a,b)=>Math.atan2(b.y-a.y,b.x-a.x),wrap=x=>Math.atan2(sin(x),cos(x));
+    function random(seed) {
+      let n = seed | 0;
+      return () => {
+        n = (n + 0x6d2b79f5) | 0;
+        let z = Math.imul(n ^ (n >>> 15), 1 | n);
+        z ^= z + Math.imul(z ^ (z >>> 7), 61 | z);
+        return ((z ^ (z >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+// ===== МИР / ГЕНЕРАЦИЯ =====
+function nameOf(r){
+ const pick=s=>{let a=s.split(' ');return a[Math.floor(r()*a.length)]};
+ return pick('Лор Рад Кель Скаль Эр Дор Вел Фаль Мор Вель Таль Ар Нер Тир')+pick('ви га де ри мо а о е на')+pick('н р т л д с йн ль')
+}
+function flood(d,blocked=[]){
+ let q=[index(d.start)],seen=new Set(q),ban=new Set(blocked);
+ for(let i of q)for(let k of dirs)if(d.tiles[i+k]&&!seen.has(i+k)&&!ban.has(i+k)){q.push(i+k);seen.add(i+k)}
+ return seen
+}
+function valid(d){
+ let blocked=d.props.filter(a=>!a.broken).map(index),locks=d.doors.filter(a=>a.locked).map(index),goal=index(d.items.find(a=>a.type==='relic')),key=index(d.items.find(a=>a.type==='key'));
+ let free=flood(d,blocked.concat(locks));
+ return free.has(key)&&!free.has(goal)&&locks.every(i=>flood(d,blocked.concat(i)).has(goal))&&flood(d).size===d.tiles.filter(Boolean).length&&d.enemies.every(a=>dist(a,d.start)>5)
+}
+function generate(seed,level=0){
+ for(let retry=0;retry<60;retry++){
+ const r=random(seed+retry*14471),ri=(a,b)=>a+Math.floor(r()*(b-a+1)),pick=a=>a[ri(0,a.length-1)];
+ const wide=r()>.5,tiles=Array(N*N).fill(0),rooms=[],doors=[],items=[],lights=[];
+ let d={seed,retry,wide,tiles,rooms,doors,items,lights,props:[],enemies:[],seen:{},visited:{},palette:ri(0,2),wet:r()<.46,title:'Склеп '+nameOf(r)+'а'};
+ function carve(x,y,room=-1){let i=cell(x,y);if(!tiles[i])tiles[i]=room+2}
+ const coords=[[0,0],[1,0],[2,0],[0,1],[1,1],[2,1],[0,2],[1,2],[2,2],pick([[1,-1],[-1,1]])];
+ if(r()<.6)coords.push([3,1]);if(r()<.4)coords.push([1,3]);
+ coords.forEach(([a,b],i)=>{
+ let x=17+a*12+ri(-1,1),y=17+b*12+ri(-1,1),w=wide?4:ri(2,3),h=wide?4:ri(2,3),shape=ri(0,3);
+ if(i===0){w=3;h=2;shape=0}
+ if(i>=9){w=h=2;shape=0}
+ rooms.push({x,y,w,h,shape});
+ for(let u=-w;u<=w;u++)for(let v=-h;v<=h;v++){
+ if(shape===1&&u>0&&v<0||shape===2&&Math.abs(u)===w&&Math.abs(v)>1||shape===3&&Math.abs(u)===2&&Math.abs(v)===2)continue;
+ if(wide&&i&&Math.abs(u)===2&&Math.abs(v)===2&&r()<.65)continue;
+ carve(x+u,y+v,i)
+ }});
+ function link(i,j){
+ let a=rooms[i],b=rooms[j],hor=Math.abs(a.x-b.x)>Math.abs(a.y-b.y),p={x:a.x,y:a.y},k=hor?'x':'y',s=hor?'y':'x',mid=Math.round((a[k]+b[k])/2);
+ function walk(axis,to){
+ while(p[axis]!==to){p[axis]+=Math.sign(to-p[axis]);carve(p.x,p.y);
+ if(wide&&j<8)for(let z of [-1,1])carve(p.x+(!hor?z:0),p.y+(hor?z:0))
+ }}
+ walk(k,mid);walk(s,b[s]);
+ if(j===8||j===9){
+ let door={...p};door[k]=b[k]+Math.sign(a[k]-b[k])*((hor?b.w:b.h)+1);
+ doors.push({...center(index(door)),locked:j===8,open:0,opening:false})
+ }
+ walk(k,b[k])
+ }
+ for(let [a,b] of [[0,1],[1,2],[2,5],[5,8],[0,3],[3,6],[6,7],[7,8],[coords[9][0]<0?3:1,9]])link(a,b);
+ if(rooms[10])link(5,10);if(rooms[11])link(7,11);
+ let spokes=[1,3,5,7];spokes.splice(ri(0,3),1);if(r()<.5)spokes.splice(ri(0,2),1);
+ for(let i of spokes)link(i,4);
+ d.start=center(index(rooms[0]));
+ let keyRoom=pick([2,6]);
+ for(let [i,type] of [[keyRoom,'key'],[8,'relic'],[9,'cache'],[4,'tonic'],[keyRoom===2?6:2,'gold'],[pick([5,7]),'tonic']])items.push({...center(index(rooms[i])),type});
+ for(let i=0;i<tiles.length;i++)if(tiles[i]){
+ let edges=dirs.filter(k=>!tiles[i+k]);
+ if(edges.length&&r()<(wide?.09:.125)){
+ let k=pick(edges),p=center(i);lights.push({x:p.x+(k===1?.43:k===-1?-.43:0),y:p.y+(k===N?.43:k===-N?-.43:0),phase:r()*6})
+ }}
+ for(let sign of [-1,1])lights.push({x:d.start.x+2,y:d.start.y+sign*2.39,phase:r()*6});
+ // Наполнение комнат
+ if(!valid(d))continue;
+ let relic=items.find(a=>a.type==='relic');relic.name=pick(['Печать','Медальон','Оберег'])+' '+nameOf(r)+'а';relic.desc=pick(['Серебро с резным вороном','Янтарь в оправе из меди','Тёмная эмаль со знаком луны']);
+ d.quest=relic.name;d.reward=40+d.enemies.length*2;return d
+ }
+ throw Error('Карта недоступна')
+}
+// ===== СИМУЛЯЦИЯ =====
+let S,keys={},events=[],paused=false;
+function world(){return S.dungeon}
+function create(seed,cls='warrior'){
+ let dungeon=generate(seed),c=CLASSES[cls];
+ S={seed,dungeon,location:'crypt',time:0,tick:0,player:{...dungeon.start,yaw:0,cls,...c,max:c.hp,coins:0,bottles:3,arrows:30,armor:0,slot:0,stride:0,moving:false},note:'',until:0};
+ keys={};events=[];explore()
+}
+function note(msg){S.note=msg;S.until=S.time+2.35}
+function blocked(x,y,r,who){
+ let d=world();
+ for(let i=Math.floor(x-r);i<=x+r;i++)for(let j=Math.floor(y-r);j<=y+r;j++)
+ if(!d.tiles[i+N*j]&&(x-clamp(x,i,i+1))**2+(y-clamp(y,j,j+1))**2<r*r)return true;
+ return false
+}
+function move(a,x,y,r=.2){
+ if(!blocked(a.x+x,a.y,r,a))a.x+=x;
+ if(!blocked(a.x,a.y+y,r,a))a.y+=y
+}
+function explore(){
+ let d=world(),p=S.player,i=index(p);if(d.tiles[i]>1)d.visited[d.tiles[i]-2]=true;
+ d.seen[i]=true;for(let k of dirs)d.seen[i+k]=true
+}
+function step(){
+ S.time=++S.tick*DT;
+ let p=S.player,f=(keys.KeyW?1:0)-(keys.KeyS?1:0),s=(keys.KeyD?1:0)-(keys.KeyA?1:0);
+ p.yaw+=((keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0))*DT*2.15;
+ let v=DT*p.speed/Math.max(1,Math.hypot(f,s)),x=p.x,y=p.y;
+ move(p,(f*cos(p.yaw)-s*sin(p.yaw))*v,(f*sin(p.yaw)+s*cos(p.yaw))*v);
+ let drift=Math.hypot(x-p.x,y-p.y);p.moving=drift>.0001;p.stride+=drift*4.2;
+ if(index({x,y})!==index(p))explore();
+ // Обновление мира
+}
+// ===== РЕНДЕР =====
+const $=id=>document.getElementById(id),view=$('view'),hud=$('hud'),ui=hud.getContext('2d'),g=view.getContext('2d',{alpha:false});
+function sheet(w,h=w){let c=document.createElement('canvas');c.width=w;c.height=h;return c}
+let W,H,F,horizon,buffer,px,zbuf,tex,light,cam,texSeed;
+function resize(){
+ H=270;W=clamp(Math.round(H*innerWidth/innerHeight),280,760);F=W*.62;
+ view.width=W;view.height=H;hud.width=innerWidth;hud.height=innerHeight;g.imageSmoothingEnabled=false;ui.imageSmoothingEnabled=false;
+ buffer=g.createImageData(W,H);px=new Uint32Array(buffer.data.buffer);zbuf=new Float32Array(W)
+}
+const rgb=(r,g,b)=>'rgb('+r+','+g+','+b+')';
+function texture(kind,seed){
+ let c=sheet(128),t=c.getContext('2d'),r=random(seed),n=m=>Math.floor(r()*m);
+ let base=[[83,86,96],[86,88,84],[92,79,77]][world().palette];
+ function box(x,y,w,h,col){t.fillStyle=col;t.fillRect(x,y,w,h)}
+ function color(v){return rgb(...base.map(k=>k*v|0))}
+ box(0,0,128,128,'#1b1921');
+ let rows=kind===0?6:kind===1?3:4,hh=Math.floor(128/rows);
+ for(let j=0;j<rows;j++){
+ let y=j*hh,h=j===rows-1?128-y:hh,w=kind===0?32:kind===1?43:32;
+ for(let i=-1;i<128/w;i++){
+ let x=i*w-(j%2)*Math.floor(w/2),v=.79+r()*.42;
+ box(x+1,y+1,w-1,h-1,color(v*.56));box(x+1,y+1,w-2,h-3,color(v));
+ box(x+2,y+1,w-4,1,color(v*1.48));box(x+1,y+2,1,h-5,color(v*1.25));
+ for(let k=0;k<48;k++)box(x+2+n(w-6),y+2+n(h-5),1+n(5),1+n(2),color(v*(.72+r()*.49)));
+ for(let k=0;k<8;k++)box(x+n(w),y+n(3),1+n(3),1,color(v*.4));
+ if(r()<.28)for(let k=0;k<h*.54;k++)box(x+6+Math.floor(k*.55+sin(k*1.7)),y+k,1,1,color(v*.45))
+ }}
+ if(!kind){
+ for(let y of [0,112]){
+ box(0,y,128,16,color(.54));box(0,y+1,128,2,color(1.35));box(0,y+4,128,8,color(.88));
+ for(let i=0;i<128;i+=32){box(i,y+2,1,11,color(.3));box(i+1,y+3,1,9,color(1.3))}
+ }
+ for(let i=0;i<42;i++){let x=n(128),h=n(39);for(let y=0;y<h;y++)box(x+n(3),y,1,2,'#2626312e')}
+ }
+ let a=t.getImageData(0,0,128,128);
+ for(let i=0;i<a.data.length;i+=4){let v=n(25)-12;for(let j=0;j<3;j++)a.data[i+j]+=v}
+ return a.data
+}
+function prepare(){
+ let d=world();texSeed=d;tex=[0,1,2].map(k=>texture(k,d.seed+k));
+ light=new Float32Array(N*N*16);
+ for(let l of d.lights)for(let i=-16;i<=16;i++)for(let j=-16;j<=16;j++){
+ let h=1/(1+(i*i+j*j)*.027)-.12;
+ if(h>0)light[(Math.floor(l.y*4)+j)*N*4+Math.floor(l.x*4)+i]+=h
+ }
+}
+function shade(t,i,x,y,b,v){
+ let a=x*4,c=y*4,k=(a|0)+(c|0)*N*4,u=a%1,w=c%1;
+ let l=((light[k]*(1-u)+light[k+1]*u)*(1-w)+(light[k+N*4]*(1-u)+light[k+N*4+1]*u)*w)*v;
+ let red=.69+l*2.25,green=.78+l*1.08,blue=1+l*.27;
+ // Цветные источники
+ return 0xff000000|(Math.min(255,5+t[i]*b*red)|0)|(Math.min(255,7+t[i+1]*b*green)<<8)|(Math.min(255,13+t[i+2]*b*blue)<<16)
+}
+function scene(){
+ let d=world(),p=S.player;
+ if(texSeed!==d)prepare();
+ let dx=cos(p.yaw),dy=sin(p.yaw),sway=p.moving?sin(p.stride)*2:0;
+ horizon=(H/2+sway)|0;cam={x:p.x,y:p.y,dx,dy};
+ const eye=.65,high=1.38,flame=1+sin(S.time*9)*.055+sin(S.time*17)*.034;
+ for(let j=0;j<H;j++){
+ let floor=j>horizon,z=F*(floor?eye:high-eye)/Math.max(1,Math.abs(j-horizon));
+ if(z>19){px.fill(0xff0d0705,j*W,(j+1)*W);continue}
+ let sx=-dy*z/F,sy=dx*z/F,x=p.x+z*dx-sx*W*.5,y=p.y+z*dy-sy*W*.5,t=tex[floor?1:2];
+ let b=(floor?.88:.54)/(1+z*z*.026);
+ for(let i=j*W;i<(j+1)*W;i++,x+=sx,y+=sy){
+ let u=(x*128)&127,v=(y*128)&127;
+ px[i]=shade(t,(u+v*128)*4,x,y,b,flame*(floor?.92:.7))
+ }}
+ for(let col=0;col<W;col++){
+ let q=(col-W*.5)/F,rx=dx-dy*q,ry=dy+dx*q,x=p.x|0,y=p.y|0,ax=Math.abs(1/rx),ay=Math.abs(1/ry),sx=rx<0?-1:1,sy=ry<0?-1:1;
+ let tx=(rx<0?p.x-x:x+1-p.x)*ax,ty=(ry<0?p.y-y:y+1-p.y)*ay,z,side,door;
+ for(let n=0;n<64;n++){
+ if(tx<ty){side=0;z=tx;tx+=ax;x+=sx}else{side=1;z=ty;ty+=ay;y+=sy}
+ if(!d.tiles[x+y*N])break;
+ // Закрытые двери
+ }
+ zbuf[col]=z;
+ let wx=p.x+rx*z,wy=p.y+ry*z,u=(((side?wx:wy)*128)&127);
+ let top=horizon-(high-eye)*F/z,bottom=horizon+eye*F/z,b=(side?.83:1.04)/(1+z*z*.023),t=tex[0];
+ for(let j=Math.max(0,Math.floor(top));j<Math.min(H,bottom);j++){
+ let v=clamp(((j-top)*128/(bottom-top))|0,0,127);
+ px[col+j*W]=shade(t,(u+128*v)*4,wx,wy,b*(.74+.26*sin(v/128*PI)),flame)
+ }}
+ g.putImageData(buffer,0,0);
+ sprites(d);effects();hands()
+}
+function project(a,h=.65){
+ let x=a.x-cam.x,y=a.y-cam.y,z=x*cam.dx+y*cam.dy;
+ return {z,x:W*.5+(y*cam.dx-x*cam.dy)*F/z,y:horizon+(.65-h)*F/z,k:F/z}
+}
+function halo(x,y,r,c){
+ let grad=g.createRadialGradient(x,y,0,x,y,r);grad.addColorStop(0,c);grad.addColorStop(1,'#ff630000');g.fillStyle=grad;g.fillRect(x-r,y-r,2*r,2*r)
+}
+function torch(l){
+ let a=project(l,.91);if(a.z<.22||a.z>14||a.x<0||a.x>=W||zbuf[a.x|0]<a.z-.08)return;
+ let v=S.time*9+l.phase;
+ g.save();g.translate(a.x|0,a.y|0);g.scale(a.k/110,a.k/110);
+ function box(x,y,w,h,c){g.fillStyle=c;g.fillRect(x,y,w,h)}
+ box(-3,0,6,28,'#22161a');box(-2,1,2,25,'#914821');box(-6,-1,12,8,'#261e20');box(-6,0,12,2,'#bf7933');box(-5,5,10,1,'#c79a5a');
+ halo(0,-7,44,'#ff6819ab');halo(0,-7,20,'#ff9614c7');
+ for(let i=-5;i<=5;i++){let h=(1-Math.abs(i/6))*(17+sin(v+i)*5);box(i,-h,2,h,'#ff8020');box(i,-h*.75,1,h*.75,'#ffd13a');box(i,-h*.46,1,h*.46,'#fff6a1')}
+ for(let i=0;i<5;i++)box(sin(i+v*.45)*6,-15-(S.time*16+i*7)%17,1,2,'#ffcf53');
+ g.restore()
+}
+function sprites(d){for(let l of d.lights)torch(l)}
+function hands(){}
+// ===== ЭФФЕКТЫ =====
+const fx={hitstop:0,shake:0,particles:0,sounds:[]};
+function effects(){}
+// ===== UI =====
+let overlay='',debug=false,fps=0,last=0,elapsed=0,frames=0,acc=0,manual=false;
+function text(s,x,y,size,color='#ffebbf',align='center',family='Georgia'){
+ ui.fillStyle=color;ui.textAlign=align;ui.textBaseline='middle';ui.font='bold '+size+'px '+family;ui.shadowColor='#080812';ui.shadowBlur=4;ui.shadowOffsetY=2;ui.fillText(s,x,y);ui.shadowColor='transparent'
+}
+function drawHUD(){
+ let scale=Math.min(hud.width/1100,hud.height/640,1.35),w=hud.width/scale,h=hud.height/scale,x=w/2,y=h/2,p=S.player;
+ ui.setTransform(scale,0,0,scale,0,0);ui.clearRect(0,0,w,h);
+ let grad=ui.createLinearGradient(0,0,0,h);
+ for(let [v,c] of [[0,'#060810d9'],[.2,'#06081000'],[.73,'#06081000'],[1,'#04050afa']])grad.addColorStop(v,c);
+ ui.fillStyle=grad;ui.fillRect(0,0,w,h);
+ text(world().title,29,36,23,'#f9db9f','left');
+ ui.fillStyle='#ccac70';ui.fillRect(x-145,49,290,1);
+ for(let i=-4;i<=4;i++){
+ let tick=Math.round(p.yaw*8/PI)+i,u=x+(tick-p.yaw*8/PI)*35;
+ if(tick%4===0)text(['В','Ю','З','С'][((tick/4)%4+4)%4],u,30,17);
+ ui.fillRect(u,43,1,6)
+ }
+ text('◆',x,50,12,'#ffcd68');
+ for(let i=0;i<4;i++){ui.fillStyle='#ffecc7';ui.fillRect(x-1,y-9,2,5);ui.translate(x,y);ui.rotate(PI/2);ui.translate(-x,-y)}
+ if(!document.pointerLockElement&&!overlay)text('Кликни, чтобы захватить мышь',x,h-121,15,'#fff1c8','center','Arial');
+ if(S.until>S.time)text(S.note,x,h-156,17);
+ if(debug)text(fps+' FPS   '+p.x.toFixed(2)+' / '+p.y.toFixed(2),w-22,32,14,'#ffd784','right','monospace')
+}
+function dialog(type,title,body){
+ paused=true;overlay=type;keys={};document.exitPointerLock?.();$('veil').hidden=false;
+ $('panel').innerHTML='<small>УГОЛЬНЫЙ КРАЙ  ·  '+S.seed+'</small><h2>'+title+'</h2>'+body
+}
+function closeDialog(){paused=false;overlay='';$('veil').hidden=true;keys={}}
+function pause(){dialog('pause','Пауза','<button onclick="closeDialog()">Продолжить</button><p>WASD — движение · ← → — поворот</p>')}
+function input(k,down){
+ if(!down){keys[k]=false;return}
+ if(k==='Escape'){if(overlay)closeDialog();else pause();return}
+ if(overlay)return;
+ if(k==='F3')debug=!debug;
+ keys[k]=true
+}
+onkeydown=e=>{if(e.code==='F3'||e.code==='Tab')e.preventDefault();if(!e.repeat)input(e.code,true)};
+onkeyup=e=>input(e.code,false);
+hud.onmousedown=e=>{if(!document.pointerLockElement){hud.requestPointerLock()?.catch(()=>note('Поворот — стрелками'));return}input('Mouse'+e.button,true)};
+onmouseup=e=>input('Mouse'+e.button,false);
+oncontextmenu=e=>e.preventDefault();
+onmousemove=e=>{if(!paused&&document.pointerLockElement)S.player.yaw+=e.movementX*.00235};
+document.onpointerlockchange=()=>{if(!document.pointerLockElement&&!overlay)pause()};
+onblur=()=>{keys={};if(!overlay)pause()};
+function paint(){scene();drawHUD()}
+function loop(now){
+ let dt=Math.min(.25,(now-last)/1000);last=now;
+ if(!paused&&!manual){
+ acc+=dt;while(acc>=DT){step();acc-=DT}
+ elapsed+=dt;frames++;if(elapsed>=1){fps=Math.round(frames/elapsed);frames=elapsed=0}
+ paint()
+ }
+ requestAnimationFrame(loop)
+}
+// ===== СОХРАНЕНИЕ =====
+// ===== ТЕСТОВЫЙ ХУК =====
+window.__dbg={get state(){return S},fx,step(n=1){while(n-->0)step();paint()},press(key,ms=17){let k=key.length===1?'Key'+key.toUpperCase():key;input(k,true);this.step(Math.round(ms*60/1000));input(k,false)},teleport(x,y,yaw=0){Object.assign(S.player,{x,y,yaw});explore();paint()},giveKey(){S.player.hasKey=true},setClass(id){create(S.seed,id)},freeze(v=true){manual=v;keys={};paint()}};
+onresize=()=>{resize();paint()};create(1047);resize();paint();requestAnimationFrame(loop)
+</script></html>
