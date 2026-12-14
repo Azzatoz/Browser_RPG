@@ -439,6 +439,22 @@
         gap: 6px;
       }
     }
+    .skill {
+      display: grid;
+      grid-template-columns: 1fr 30% 42px;
+      text-align: left;
+      align-items: center;
+      margin: 5px 0;
+    }
+    .skill b {
+      text-align: right;
+      color: #f2ca8b;
+    }
+    .skill progress {
+      width: 100%;
+      height: 9px;
+      accent-color: #dbab62;
+    }
   </style>
   <canvas id="view"></canvas
   ><canvas id="hud"></canvas>
@@ -451,6 +467,7 @@
     const ENEMIES = {
         skeleton: {
           hp: 57,
+          evasion: 6,
           speed: 1.04,
           reach: 1.22,
           damage: 14,
@@ -478,53 +495,135 @@
         trick: {
           name: 'Плут',
           hp: 92,
-          speed: 3.18,
-          sword: 0.8,
-          haste: 0.8,
-          crit: 0.18,
+          agility: 75,
+          luck: 60,
+          strength: 30,
+          athletics: 118,
+          endurance: 55,
+          skills: {
+            sword: 43,
+            mace: 32,
+            dagger: 78,
+            bow: 78,
+            destruction: 18,
+            restoration: 18,
+            sneak: 75,
+            block: 25,
+            armor: 48,
+          },
           stealth: true,
           bar: ['dagger', 'bow', 'tonic', null, null, null],
         },
         rogue: {
           name: 'Разбойник',
           hp: 108,
-          speed: 2.6,
-          sword: 1,
+          agility: 60,
+          luck: 50,
+          strength: 50,
+          athletics: 60,
+          endurance: 60,
+          skills: {
+            sword: 49,
+            mace: 72,
+            dagger: 68,
+            bow: 38,
+            destruction: 18,
+            restoration: 19,
+            sneak: 68,
+            block: 68,
+            armor: 58,
+          },
           stealth: true,
           bar: ['mace', 'dagger', 'tonic', null, null, null],
         },
         ice: {
           name: 'Ледяной маг',
           hp: 80,
-          speed: 2.55,
+          agility: 47,
+          luck: 50,
+          strength: 50,
+          athletics: 55,
+          endurance: 44,
+          skills: {
+            sword: 37,
+            mace: 29,
+            dagger: 57,
+            bow: 38,
+            destruction: 77,
+            restoration: 43,
+            sneak: 32,
+            block: 25,
+            armor: 29,
+          },
           mana: 128,
           regen: 7,
-          sword: 1,
           bar: ['dagger', 'ice', 'tonic', 'mana', null, null],
         },
         paladin: {
           name: 'Паладин',
           hp: 112,
-          speed: 2.5,
+          agility: 48,
+          luck: 55,
+          strength: 50,
+          athletics: 50,
+          endurance: 62,
+          skills: {
+            sword: 69,
+            mace: 55,
+            dagger: 38,
+            bow: 30,
+            destruction: 24,
+            restoration: 75,
+            sneak: 23,
+            block: 56,
+            armor: 52,
+          },
           mana: 75,
           regen: 3,
-          sword: 1,
           bar: ['sword', 'light', 'tonic', 'mana', null, null],
         },
         fire: {
           name: 'Огненный маг',
           hp: 76,
-          speed: 2.55,
+          agility: 46,
+          luck: 50,
+          strength: 50,
+          athletics: 55,
+          endurance: 42,
+          skills: {
+            sword: 37,
+            mace: 29,
+            dagger: 57,
+            bow: 38,
+            destruction: 81,
+            restoration: 35,
+            sneak: 29,
+            block: 25,
+            armor: 27,
+          },
           mana: 120,
           regen: 5,
-          sword: 1,
           bar: ['dagger', 'fire', 'tonic', 'mana', null, null],
         },
         warrior: {
           name: 'Воин',
           hp: 140,
-          speed: 2.55,
-          sword: 1.25,
+          agility: 55,
+          luck: 50,
+          strength: 75,
+          athletics: 55,
+          endurance: 70,
+          skills: {
+            sword: 68,
+            mace: 58,
+            dagger: 43,
+            bow: 42,
+            destruction: 17,
+            restoration: 17,
+            sneak: 22,
+            block: 47,
+            armor: 50,
+          },
           rageHit: 8,
           ragePain: 12,
           rageDecay: 3,
@@ -1129,6 +1228,12 @@
           cls,
           ...c,
           max: c.hp,
+          skills: { ...c.skills },
+          xp: {},
+          fatigue: 50 + c.endurance,
+          maxFatigue: 50 + c.endurance,
+          rest: 0,
+          log: [],
           coins: 24,
           bag: [],
           equipped: {},
@@ -1198,10 +1303,105 @@
     function event(type, a = S.player) {
       events.push({ type, x: a.x, y: a.y });
     }
+    const skillNames = {
+      sword: 'Длинные клинки',
+      mace: 'Дробящее оружие',
+      dagger: 'Короткие клинки',
+      bow: 'Стрельба',
+      destruction: 'Разрушение',
+      restoration: 'Восстановление',
+      sneak: 'Скрытность',
+      block: 'Блок',
+      armor: 'Лёгкая броня',
+    };
+    function journal(msg) {
+      const p = S.player;
+      p.log.unshift(msg);
+      p.log.length = Math.min(8, p.log.length);
+      note(msg);
+    }
+    function train(k, n = 1) {
+      let { skills, xp } = S.player;
+      if (skills[k] >= 100) return;
+      xp[k] = (xp[k] || 0) + n;
+      if (xp[k] >= 8) {
+        xp[k] -= 8;
+        skills[k]++;
+        journal(skillNames[k] + ' · ' + skills[k]);
+      }
+    }
+    function spend(n) {
+      let p = S.player;
+      p.fatigue = p.fatigue - n < 1e-8 ? 0 : p.fatigue - n;
+      p.rest = 0.68;
+    }
+    function chance(id, evade = 0) {
+      const p = S.player,
+        k = SPELLS[id] ? (id === 'light' ? 'restoration' : 'destruction') : id;
+      return clamp(
+        (p.skills[k] + p.agility / 5 + p.luck / 10) * (0.75 + (0.5 * p.fatigue) / p.maxFatigue) -
+          evade -
+          (SPELLS[id]?.cost || 0),
+        0,
+        100,
+      );
+    }
+    function testSkill(id, evade = 0) {
+      let magic = !!SPELLS[id],
+        ok = roll() * 100 < chance(id, evade);
+      train(magic ? (id === 'light' ? 'restoration' : 'destruction') : id, ok ? 1 : 0.25);
+      if (!ok) {
+        journal(magic ? 'Заклинание сорвалось' : 'Промах · ' + WEAPONS[id].name);
+        event('miss');
+      }
+      return ok;
+    }
+    function skillsPanel() {
+      let p = S.player;
+      let rows = Object.entries(skillNames)
+        .map(
+          ([k, name]) =>
+            '<div class="skill"><span>' +
+            name +
+            '</span><progress max="8" value="' +
+            (p.skills[k] === 100 ? 8 : p.xp[k] || 0) +
+            '"></progress><b>' +
+            p.skills[k] +
+            '</b></div>',
+        )
+        .join('');
+      let id = slot(),
+        rate =
+          WEAPONS[id] || SPELLS[id]
+            ? 'Шанс против скелета · ' + chance(id, WEAPONS[id] ? 6 : 0).toFixed(1) + '%'
+            : '';
+      dialog(
+        'skills',
+        p.name,
+        '<p>Сила ' +
+          p.strength +
+          ' · Ловкость ' +
+          p.agility +
+          ' · Удача ' +
+          p.luck +
+          '<br>Выносливость ' +
+          p.endurance +
+          ' · Атлетика ' +
+          p.athletics +
+          '</p>' +
+          rows +
+          '<p>' +
+          rate +
+          '</p><small>Журнал боя</small><p class="note">' +
+          (p.log.slice(0, 4).join('<br>') || 'Записей пока нет') +
+          '</p><button onclick="closeDialog()">J · Вернуться</button>',
+      );
+    }
     function hurt(n) {
       let p = S.player;
       if (p.hp <= 0) return;
-      n *= 1 - p.armor / 100;
+      if (p.armor) train('armor');
+      n *= 1 - (p.armor * (0.75 + p.skills.armor / 200)) / 100;
       if (p.guard) n *= 0.3;
       if (p.fury > 0) n *= p.protection;
       p.hp = Math.max(0, p.hp - n);
@@ -1228,9 +1428,9 @@
 
     function physical(e, id) {
       let p = S.player,
-        n = damage(id) * (id === 'sword' ? p.sword : 1) * (p.fury ? p.boost : 1);
+        n = damage(id) * (id === 'sword' ? 0.5 + p.strength / 100 : 1) * (p.fury ? p.boost : 1);
       if (p.stealth && (e.alert <= 0 || Math.abs(wrap(angle(e, p) - e.facing)) > (PI * 110) / 180)) n *= 2;
-      if (p.crit && roll() < p.crit) {
+      if (p.cls === 'trick' && roll() < p.luck * 0.003) {
         n *= 1.5;
         note('Критический удар');
       }
@@ -1295,6 +1495,7 @@
       }
       p.mp -= s.cost;
       p.cd = 0.57;
+      if (!testSkill(id)) return;
       event(id === 'ice' ? 'ice' : 'roar');
       launch(id, s.speed);
     }
@@ -1323,8 +1524,9 @@
             e = d.enemies.find((a) => a.hp > 0 && next.h <= 1.01 && dist(a, next) < 0.31);
           if (wall || o || e) {
             if (b.type === 'arrow') {
-              if (e) hit(e, physical(e, 'bow'), 0.12);
-              else {
+              if (e) {
+                if (testSkill('bow', e.evasion)) hit(e, physical(e, 'bow'), 0.12);
+              } else {
                 (d.stuck ??= []).push({ ...b });
                 event('wood', b);
               }
@@ -1360,8 +1562,11 @@
         keys.KeyQ = false;
         potion('tonic');
       }
-      p.guard = !!(keys.Mouse2 && id === 'mace' && !p.swing);
-      if (p.guard) return;
+      p.guard = !!(keys.Mouse2 && id === 'mace' && !p.swing && p.fatigue > 0);
+      if (p.guard) {
+        spend(5 * DT);
+        return;
+      }
       if (p.swing) {
         let a = p.swing;
         if (keys.Mouse0 && a.id !== 'bow' && !a.strong && a.left <= a.wind * 0.51) {
@@ -1376,6 +1581,7 @@
           p.swing = null;
           p.cd = w.delay;
           if (a.id === 'bow') {
+            spend(6);
             p.arrows--;
             launch('arrow', w.speed);
             event('arrow');
@@ -1383,8 +1589,15 @@
           }
           let e = target(w.reach, w.cone, true);
           event('swing');
-          if (e && e.hp) hit(e, physical(e, a.id) * (a.strong ? 1.8 : 1), w.push * (a.strong ? 1.5 : 1));
-          else if (e) smash(e);
+          if (e && e.hp) {
+            if (testSkill(a.id, e.evasion))
+              hit(e, physical(e, a.id) * (a.strong ? 1.8 : 1), w.push * (a.strong ? 1.5 : 1));
+          } else if (e) smash(e);
+          else {
+            event('miss');
+            journal('Промах · вне досягаемости');
+          }
+          spend(a.strong ? 15 : 8);
         }
         return;
       }
@@ -1393,13 +1606,13 @@
       if (id === 'light') {
         let s = SPELLS.light;
         if (p.mp < s.cost) return note('Недостаточно маны');
-        if (keys.Mouse2) {
-          let e = target(4, 0.48);
-          if (!e) return;
-          hit(e, e.type === 'skeleton' ? s.undead : s.damage);
-        } else p.hp = Math.min(p.max, p.hp + s.heal);
+        let e = keys.Mouse2 ? target(4, 0.48) : null;
+        if (keys.Mouse2 && !e) return;
         p.mp -= s.cost;
         p.cd = 0.62;
+        if (!testSkill(id)) return;
+        if (e) hit(e, e.type === 'skeleton' ? s.undead : s.damage);
+        else p.hp = Math.min(p.max, p.hp + s.heal);
         event('coin');
         return;
       }
@@ -1429,7 +1642,8 @@
           if (!p.arrows) return note('Нет стрел');
           event('draw');
         }
-        let wind = w.wind * (p.fury ? p.windScale : 1) * (id === 'bow' ? 1 : p.haste || 1);
+        let wind =
+          w.wind * (p.fury ? p.windScale : 1) * (id === 'bow' ? 1 : p.cls === 'trick' ? 1.1 - p.luck / 200 : 1);
         p.swing = { id, left: wind, wind };
       }
     }
@@ -1447,6 +1661,8 @@
           e.state = 'recover';
           e.timer = e.recover;
           event('block', e);
+          spend(12 - p.skills.block / 12);
+          train('block');
           return;
         }
         if (e.timer <= 1e-8) {
@@ -1466,7 +1682,9 @@
       }
       if ((e.state === 'hit' || e.state === 'recover') && e.timer > 0) return;
       let facing = angle(e, p),
-        see = dis <= e.sight * (p.sneak ? 0.5 : 1) && Math.abs(wrap(facing - e.facing)) < (PI * 50) / 180,
+        see =
+          dis <= e.sight * (p.sneak ? 0.84 - p.skills.sneak * 0.005 : 1) &&
+          Math.abs(wrap(facing - e.facing)) < (PI * 50) / 180,
         hear = p.moving && dis < (p.sneak ? 1 : e.hearing) * (p.equipped.cloak ? 0.8 : 1);
       if ((see || hear) && clear(e, p)) e.alert = 6;
       e.alert -= DT;
@@ -1544,20 +1762,35 @@
       if (keys.ArrowUp || keys.ArrowDown) tilt(((keys.ArrowUp ? 1 : 0) - (keys.ArrowDown ? 1 : 0)) * DT * 1.38);
       p.yaw += ((keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0)) * DT * 2.15;
       p.sneak = !!(keys.KeyC && p.stealth);
-      if (keys.Space && !p.jump) {
+      if (keys.Space && !p.jump && p.fatigue >= 16) {
+        spend(16);
         p.vy = 2.48;
       }
       keys.Space = false;
       p.vy -= 7.5 * DT;
       p.jump = clamp(p.jump + p.vy * DT, 0, 0.43);
       if (!p.jump) p.vy = 0;
-      p.sprinting = !!((keys.ShiftLeft || keys.ShiftRight) && !p.sneak && (s || f));
-      let v = (DT * p.speed * (p.sneak ? 0.52 : p.sprinting ? 1.66 : 1)) / Math.max(1, Math.hypot(f, s)),
+      p.rest = Math.max(0, p.rest - DT);
+      const shift = keys.ShiftLeft || keys.ShiftRight;
+      if (!shift || p.fatigue >= p.maxFatigue * 0.25) p.exhausted = false;
+      p.sprinting = !!(shift && !p.sneak && (s || f) && !p.exhausted && p.fatigue > 0);
+      let v =
+          (DT * (2 + p.athletics / 100) * (p.sneak ? 0.52 : p.sprinting ? 1.66 : 1)) /
+          Math.max(1, Math.hypot(f, s)),
         x = p.x,
         y = p.y;
       move(p, (f * cos(p.yaw) - s * sin(p.yaw)) * v, (f * sin(p.yaw) + s * cos(p.yaw)) * v);
       let drift = Math.hypot(x - p.x, y - p.y);
       p.moving = drift > 0.0001;
+      if (p.moving && p.sprinting) {
+        spend(24 * DT);
+        if (!p.fatigue) {
+          p.exhausted = true;
+          p.sprinting = false;
+        }
+      } else if (!p.rest && !p.swing && !p.guard)
+        p.fatigue = Math.min(p.maxFatigue, p.fatigue + DT * (p.moving ? 6 : 18));
+      if (p.sneak && p.moving && S.tick % 60 === 0) train('sneak');
       let stride = p.stride;
       p.stride += drift * 4.2;
       if (Math.floor(p.stride / PI) !== Math.floor(stride / PI)) event('step');
@@ -3001,6 +3234,7 @@
       bits = [],
       shake = 0;
     const sounds = {
+      miss: [450, 45, 0.28],
       draw: [97, 440, 0.5],
       arrow: [1264, 230, 0.16],
       block: [732, 212, 0.32],
@@ -3175,16 +3409,24 @@
         x = w / 2,
         gold = '#e2bc7d',
         ivory = '#f2e7d4';
-      for (let i = 0; i < 2; i++) {
+      for (let i = 0; i < 3; i++) {
         let u = 42,
-          v = h - 77 + i * 39;
-        if (i && p.stealth) {
+          v = h - 112 + i * 37;
+        if (i === 1 && p.stealth) {
           text(p.sneak ? 'Бесшумный шаг' : 'C  ·  Красться', u, v - 4, 14, '#adc4ba', 'left', 'Arial');
           continue;
         }
-        let n = i ? (p.mana ? p.mp : p.rage) : p.hp,
-          m = i ? p.mana || 100 : p.max;
-        text(i ? (p.mana ? 'Мана' : 'Ярость') : 'Здоровье', u, v - 13, 14, ivory, 'left', 'Arial');
+        let n = i === 2 ? p.fatigue : i ? (p.mana ? p.mp : p.rage) : p.hp,
+          m = i === 2 ? p.maxFatigue : i ? p.mana || 100 : p.max;
+        text(
+          i === 2 ? 'Запас сил' : i ? (p.mana ? 'Магия' : 'Ярость') : 'Здоровье',
+          u,
+          v - 13,
+          14,
+          ivory,
+          'left',
+          'Arial',
+        );
         text(Math.ceil(n) + ' / ' + m, u + 207, v - 13, 14, ivory, 'right', 'Arial');
         B(u, v, 210, 7, '#171b20');
         B(
@@ -3192,7 +3434,15 @@
           v,
           (210 * n) / m,
           7,
-          i ? (p.mana ? '#4298bb' : '#d89640') : p.hp < p.max * 0.28 && sin(S.time * 9) > 0 ? '#ff7463' : '#b84033',
+          i === 2
+            ? '#68bb91'
+            : i
+              ? p.mana
+                ? '#4298bb'
+                : '#d89640'
+              : p.hp < p.max * 0.28 && sin(S.time * 9) > 0
+                ? '#ff7463'
+                : '#b84033',
         );
         B(u, v, (210 * n) / m, 1, '#ffe9b782');
         P(gold, 'M36 ' + (v + 4) + 'l-5 -5 -5 5 5 5Z');
@@ -3314,6 +3564,7 @@
         hero.slot,
         hero.bar,
         hero.hp,
+        Math.ceil(hero.fatigue),
         Math.ceil(hero.mp),
         Math.ceil(hero.rage),
         hero.guard,
@@ -3491,6 +3742,7 @@
           () => {
             let p = S.player;
             p.hp = p.max;
+            p.fatigue = p.maxFatigue;
             p.mp = p.mana || 0;
             closeDialog();
             note('Вы восстановили силы');
@@ -3788,7 +4040,7 @@
           ' · ' +
           S.dungeon.seed +
           '</p>' +
-          '<button onclick="closeDialog()">Продолжить</button><button onclick="this.textContent=save()?&quot;Сохранено&quot;:&quot;Ошибка записи&quot;">Сохранить</button><button onclick="load()">Загрузить</button><button onclick="newGame()">Новая игра</button><p>WASD — движение · мышь или стрелки — обзор<br>Shift — спринт · Space — прыжок<br>Home — выровнять взгляд<br>E — действие · удерживать ЛКМ — сильный удар<br>ПКМ — блок или свет<br>1–6 — пояс · I — вещи · Tab — карта<br>C — красться · Q — лечение · M — звук</p><label>Громкость<input type=range min=0 max=1 step=.01 value="' +
+          '<button onclick="closeDialog()">Продолжить</button><button onclick="this.textContent=save()?&quot;Сохранено&quot;:&quot;Ошибка записи&quot;">Сохранить</button><button onclick="load()">Загрузить</button><button onclick="newGame()">Новая игра</button><p>WASD — движение · мышь или стрелки — обзор<br>Shift — спринт · Space — прыжок<br>Home — выровнять взгляд<br>E — действие · удерживать ЛКМ — сильный удар<br>ПКМ — блок или свет<br>1–6 — пояс · I — вещи · J — навыки · Tab — карта<br>C — красться · Q — лечение · M — звук</p><label>Громкость<input type=range min=0 max=1 step=.01 value="' +
           volume +
           '" oninput="volume=+this.value"></label>',
       );
@@ -3813,6 +4065,11 @@
       if (overlay === 'new') {
         if (/^Digit[1-6]$/.test(k) && document.activeElement !== $('seed')) chooseClass(+k[5] - 1);
         if (k === 'Enter' && document.activeElement?.tagName !== 'BUTTON') $('begin').click();
+        return;
+      }
+      if (k === 'KeyJ' && (!overlay || overlay === 'skills')) {
+        if (overlay) closeDialog();
+        else skillsPanel();
         return;
       }
       if (k === 'KeyI' && (!overlay || overlay === 'bag')) {
@@ -3953,6 +4210,8 @@
 
     // ===== ТЕСТОВЫЙ ХУК =====
     window.__dbg = {
+      skill: (k) => S.player.skills[k],
+      chance,
       fps: () => fps,
       info: () => ({
         ...renderer.info.render,
