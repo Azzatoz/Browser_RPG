@@ -735,14 +735,15 @@
           }
       return seen;
     }
-    function valid(d) {
+    function validFloor(d) {
       let blocked = d.props.filter((a) => !a.broken).map(index),
         locks = d.doors.filter((a) => a.locked).map(index),
-        goal = index(d.items.find((a) => a.type === 'relic')),
+        goal = index(d.gates?.[0] || d.items.find((a) => a.type === 'relic')),
         key = index(d.items.find((a) => a.type === 'key'));
       let free = flood(d, blocked.concat(locks));
       return (
         free.has(key) &&
+        free.has(index(d.exit)) &&
         !free.has(goal) &&
         locks.every((i) => flood(d, blocked.concat(i)).has(goal)) &&
         flood(d).size === d.tiles.filter(Boolean).length &&
@@ -839,7 +840,7 @@
       };
     }
 
-    function generate(seed, level = 0) {
+    function generateFloor(seed, level, depth) {
       for (let retry = 0; retry < 60; retry++) {
         const r = random(seed + retry * 14471),
           ri = (a, b) => a + Math.floor(r() * (b - a + 1)),
@@ -1021,7 +1022,20 @@
           }
         for (let a of d.props) if (a.type === 'tomb') a.ambush = r() < 0.38;
 
-        if (!valid(d)) continue;
+        const desk = { x: d.start.x - 1, y: d.start.y + 1, type: 'table' };
+        d.props.push(desk, { x: d.start.x - 1, y: d.start.y - 1, type: 'coffer', loot: 'tonic', roll: 0.4 });
+        const blade = gear(depth ? 'mace' : 'dagger', 1);
+        for (let [offset, data] of [
+          [-0.19, { type: 'book', name: depth ? 'Записки смотрителя' : 'Дорожная книга' }],
+          [0.07, { type: 'tonic' }],
+          [0.295, { type: 'gear', item: blade, name: blade.name }],
+        ]) {
+          d.items.push({ x: desk.x + offset, y: desk.y - 0.148, base: 0.465, ...data });
+        }
+        d.depth = depth;
+        d.items[0].name = depth ? 'Лунный ключ' : 'Золотой ключ';
+        d.keyHome = { ...d.items[0] };
+        if (!validFloor(d)) continue;
         let relic = items.find((a) => a.type === 'relic');
         relic.name = pick(QUESTS.relic.names) + ' ' + nameOf(r) + 'а';
         relic.desc = pick(QUESTS.relic.descriptions);
@@ -1031,13 +1045,33 @@
       }
       throw Error('Карта недоступна');
     }
+    function valid(d) {
+      return (
+        !!d.below && d.gates?.[0]?.to === 'down' && d.below.exit.to === 'up' && validFloor(d) && validFloor(d.below)
+      );
+    }
+    function generate(seed, level = 0) {
+      const d = generateFloor(seed, level, 0),
+        lower = generateFloor((seed ^ 0x537a134d) >>> 0, level, 1);
+      const i = d.items.findIndex((o) => o.type === 'relic'),
+        gate = d.items.splice(i, 1)[0];
+      d.gates = [{ x: gate.x, y: gate.y, type: 'gate', to: 'down', rot: PI / 2 }];
+      Object.assign(lower.exit, { to: 'up', rot: PI / 2 });
+      d.below = lower;
+      d.quest = lower.quest;
+      d.reward += lower.enemies.length * QUESTS.relic.perFoe;
+      lower.title = 'Нижняя усыпальница';
+      lower.palette = (d.palette + 1) % 3;
+      if (!valid(d)) throw Error('Разорван путь в усыпальницу');
+      return d;
+    }
     // ===== СИМУЛЯЦИЯ =====
     let S,
       keys = {},
       events = [],
       paused = false;
     function world() {
-      return S.location === 'crypt' ? S.dungeon : S[S.location];
+      return S.location === 'crypt' ? (S.floor ? S.dungeon.below : S.dungeon) : S[S.location];
     }
 
     function solid(d, i) {
@@ -1073,10 +1107,11 @@
           npc = a.type === 'npc',
           item = d.items.includes(a);
         let h = door ? 1.38 : npc ? 1.07 : item ? 0.39 : a.type === 'table' ? 0.46 : 0.72;
+        if (a.base) h = a.type === 'book' ? 0.12 : 0.235;
         probe.scale.set(
-          door ? 1 : npc ? 0.44 : item ? 0.39 : 0.67,
+          door ? 1 : npc ? 0.44 : item ? (a.base ? 0.21 : 0.39) : 0.67,
           h,
-          door ? 0.17 : item ? 0.39 : npc ? 0.39 : 0.66,
+          door ? 0.17 : item ? (a.base ? 0.22 : 0.39) : npc ? 0.39 : 0.66,
         );
         probe.rotation.y = door ? (a.rot ?? (a.open != null && !d.tiles[index(a) + 1] ? 0 : PI / 2)) : 0;
         probe.position.set(a.x, floorAt(a.x, a.y) + (a.base || 0) + h / 2, a.y);
@@ -1102,10 +1137,20 @@
     function label(a) {
       if (a.type === 'npc') return (a.host ? 'Трактирщик · ' : a.guard ? 'Стражник · ' : '') + a.name;
       if (a.type === 'gate')
-        return { inn: 'Войти в трактир', hut: 'Дом переписчика', crypt: S.dungeon.title }[a.to] || 'Выйти на гряду';
+        return (
+          {
+            up: 'Подняться к выходу',
+            down: 'Спуститься в усыпальницу',
+            inn: 'Войти в трактир',
+            hut: 'Дом переписчика',
+            crypt: S.dungeon.title,
+          }[a.to] || 'Выйти на гряду'
+        );
       return a.open != null
         ? a.locked && !S.player.hasKey
-          ? 'Нужен золотой ключ'
+          ? S.floor
+            ? 'Нужен лунный ключ'
+            : 'Нужен золотой ключ'
           : 'Открыть дверь'
         : a.type === 'tomb'
           ? 'Открыть саркофаг'
@@ -1263,6 +1308,12 @@
     function travel(a = world().exit) {
       let from = S.location,
         to = a.to || (from === 'out' ? 'inn' : 'out');
+      let stair = to === 'up' || to === 'down';
+      if (stair) {
+        S.floor = to === 'down' ? 1 : 0;
+        to = 'crypt';
+      } else S.floor = 0;
+      S.player.hasKey = S.player.keysFound[S.floor];
       if (to === 'crypt' && !S.quest) return note('Сначала поговорите с трактирщиком');
       S.location = to;
       let p = S.player,
@@ -1271,6 +1322,9 @@
       if (to === 'out') {
         let door = gates(d).find((b) => b.to === from);
         start = { x: door.x + sin(door.rot) * 1.25, y: door.y + cos(door.rot) * 1.25, yaw: PI / 2 - door.rot };
+      } else if (a.to === 'up') {
+        const g = d.gates[0];
+        start = { x: g.x, y: g.y, yaw: 0 };
       } else if (to === 'crypt') start = { ...d.start, yaw: 0 };
       else start = { x: 19.2, y: 13.5, yaw: PI };
       Object.assign(p, start, { pitch: 0, jump: 0, vy: 0, swing: null, cd: 0, guard: false, moving: false });
@@ -1288,6 +1342,7 @@
         S.dungeon = generate(S.seed + S.level, Math.min(12, S.level));
         S.inn = tavern(S.seed, S.dungeon);
         S.player.hasKey = false;
+        S.player.keysFound = [false, false];
         S.player.relic = false;
       }
       S.quest = 1;
@@ -1317,7 +1372,7 @@
         return;
       }
       if (a.open != null) {
-        if (a.locked && !p.hasKey) return note('Нужен золотой ключ');
+        if (a.locked && !p.hasKey) return note(S.floor ? 'Нужен лунный ключ' : 'Нужен золотой ключ');
         a.opening = true;
         event('door', a);
         return;
@@ -1335,13 +1390,22 @@
         }
         return;
       }
+      if (a.type === 'book') {
+        let msg = d.depth
+          ? 'Смотритель пишет, что лунный ключ открывает обе двери нижнего зала.'
+          : 'На верхнем этаже золотой ключ, у подножия лестницы ищи лунный.';
+        p.books.push(a.name + ' · ' + msg);
+        journal(msg);
+        d.items.splice(d.items.indexOf(a), 1);
+        return;
+      }
       if (a.type === 'gear') {
         if (!space(p)) return note('Рюкзак полон');
         p.bag.push(a.item);
       }
       if (!space(p) && ((a.type === 'tonic' && !p.bottles) || (a.type === 'arrows' && !p.arrows)))
         return note('Рюкзак полон');
-      if (a.type === 'key') p.hasKey = true;
+      if (a.type === 'key') p.hasKey = p.keysFound[S.floor] = true;
       if (a.type === 'relic') {
         p.relic = true;
         S.quest = 2;
@@ -1366,6 +1430,7 @@
         seed,
         dungeon,
         location: 'inn',
+        floor: 0,
         inn: tavern(seed, dungeon),
         out: coast(seed),
         hut: cottage(seed, dungeon),
@@ -1388,6 +1453,8 @@
           max: c.hp,
           skills: { ...c.skills },
           xp: {},
+          keysFound: [false, false],
+          books: [],
           fatigue: 50 + c.endurance,
           maxFatigue: 50 + c.endurance,
           rest: 0,
@@ -1605,7 +1672,8 @@
           a.broken ||
           ['tomb', 'table'].includes(a.type) ||
           dist(p, a) > near ||
-          0.65 + p.jump + Math.tan(p.pitch || 0) * dist(p, a) > (a.type === 'skeleton' ? 1.16 : 0.91) ||
+          floorAt(p.x, p.y) + 0.65 + p.jump + Math.tan(p.pitch || 0) * dist(p, a) >
+            (a.type === 'skeleton' ? 1.16 : 0.91) ||
           0.65 + p.jump + Math.tan(p.pitch || 0) * dist(p, a) < -0.24 ||
           Math.abs(wrap(angle(p, a) - p.yaw)) > cone ||
           !clear(p, a)
@@ -1664,7 +1732,7 @@
       S.bolts.push({
         x: p.x,
         y: p.y,
-        h: 0.65 + p.jump,
+        h: floorAt(p.x, p.y) + 0.65 + p.jump,
         type,
         dx: cos(p.yaw) * v,
         dy: sin(p.yaw) * v,
@@ -1906,7 +1974,7 @@
 
     function tilt(delta) {
       let p = S.player;
-      p.pitch = clamp((p.pitch || 0) + delta, -0.81, 0.81);
+      p.pitch = clamp((p.pitch || 0) + delta, -1.42, 1.27);
     }
     function step() {
       if (S.stop > 0) {
@@ -2272,7 +2340,11 @@
       }
     }
     function floorAt(x, y) {
-      return ground(world(), x, y);
+      let d = world(),
+        a = d.depth ? d.exit : d.gates?.[0];
+      if (d.rooms && a && Math.abs(y - a.y) < 0.49 && x >= a.x - 0.02 && x < a.x + 0.91)
+        return clamp((a.x + 0.91 - x) * 0.385, 0, 0.35);
+      return ground(d, x, y);
     }
     function interior(d, root) {
       const inn = !d.rooms,
@@ -2604,7 +2676,11 @@
       }
     }
     function treasure(o, a) {
-      if (a.type === 'key') {
+      if (a.type === 'book') {
+        box(o, 0, 0.015, 0, 0.163, 0.03, 0.21, 0x793623);
+        box(o, 0, 0.016, 0.005, 0.154, 0.016, 0.21, 0xffdea6);
+        box(o, 0, 0.033, 0, 0.038, 0.007, 0.21, brass);
+      } else if (a.type === 'key') {
         shape(o, 'hex', 0, 0.12, 0, 0.041, 0.271, 0.041, 0xffc843, '!lit');
         box(o, 0.042, 0.032, 0, 0.091, 0.045, 0.028, 0xffcf54, '!lit');
         shape(o, 'hex', 0, 0.26, 0, 0.146, 0.039, 0.146, 0xffd261, '!lit', PI / 2);
@@ -2730,7 +2806,15 @@
         o.rotation.set(Math.atan2(a.dh, Math.hypot(a.dx, a.dy)), -PI / 2 - Math.atan2(a.dy, a.dx), 0, 'YXZ');
       } else if (a.h != null)
         shape(o, 'rock', 0, 0, 0, 0.16, 0.16, 0.16, a.type === 'ice' ? 0x87edff : 0xffd349, '!lit');
-      else if (a.type === 'gate' || a.open != null) {
+      else if (a.to === 'up' || a.to === 'down') {
+        for (let j = 0; j < 7; j++)
+          box(o, 0.84 - 0.13 * j, 0.025 * (j + 1), 0, 0.136, 0.05 * (j + 1), 0.98, 0x897566);
+        for (let s of [-1, 1]) box(o, 0.05, 0.704, s * 0.478, 0.166, 1.43, 0.133, 0x81706a);
+        box(o, 0.045, 1.46, 0, 0.24, 0.14, 1.15, brass);
+        box(o, 0.03, 0.77, 0, 0.04, 1.19, 0.89, 0x130e18);
+        for (let z of [-1, 1])
+          box(o, 0.088, 0.85, z * 0.1, 0.024, 0.044, 0.284, 0xffcb71, '!lit', (a.to === 'up' ? 1 : -1) * z * 0.76);
+      } else if (a.type === 'gate' || a.open != null) {
         gateModel(o, a);
         if (a.open != null) o.rotation.y = d.tiles[index(a) + 1] ? PI / 2 : 0;
       }
@@ -2766,14 +2850,29 @@
           displayObject(o, a, d);
           bake(o);
         }
-        o.position.set(a.x, floorAt(a.x, a.y) + (a.h ?? 0) + (a.open || 0) * 1.5, a.y);
+        o.position.set(
+          a.x,
+          (a.type === 'gate' ? ground(d, a.x, a.y) : floorAt(a.x, a.y)) +
+            (a.base || 0) +
+            (a.h ?? 0) +
+            (a.open || 0) * 1.5,
+          a.y,
+        );
         o.visible = dist(p, a) < (d.heights ? 36 : 16);
         if (!o.visible) continue;
         if (o.userData.rig) animateFigure(o, a);
         if (a.life) o.scale.setScalar(a.life * 7);
         if (d.items.includes(a)) {
-          o.position.y += 0.045 + 0.018 * sin(S.time * 3);
-          o.rotation.y = S.time * 1.41;
+          if (a.base) {
+            if (a.type === 'gear') {
+              o.rotation.x = -PI / 2;
+              o.position.y += 0.037;
+              o.position.z += 0.19;
+            }
+          } else {
+            o.position.y += 0.045 + 0.018 * sin(S.time * 3);
+            o.rotation.y = S.time * 1.41;
+          }
         }
       }
       drawDust();
@@ -3900,7 +3999,8 @@
       if (S.location === 'inn') return S.quest === 1 ? [d.exit, 'Гряда'] : [d.npcs[0], 'Трактирщик'];
       if (S.location === 'hut') return [d.exit, 'Гряда'];
       if (S.location === 'out') return S.quest === 1 ? [d.gates[0], 'Склеп'] : [d.exit, 'Трактир'];
-      if (S.quest >= 2) return [d.exit, 'Выход'];
+      if (S.quest >= 2) return [d.exit, d.depth ? 'Наверх' : 'Выход'];
+      if (!d.depth && p.hasKey) return [d.gates[0], 'Лестница'];
       return [d.items.find((a) => a.type === (p.hasKey ? 'relic' : 'key')), p.hasKey ? 'Реликвия' : 'Ключ'];
     }
     let hudKey = '',
@@ -3913,6 +4013,7 @@
         S.location,
         S.level,
         S.quest,
+        S.floor,
         hero.slot,
         hero.bar,
         hero.hp,
@@ -4015,7 +4116,9 @@
         return S.location === 'inn' ? 'Трактирщик знает новый слух' : 'Склеп исследован · вернитесь к выходу';
       if (S.location === 'inn')
         return S.quest === 2 ? 'Передайте находку трактирщику' : 'Выйдите на Пепельную гряду';
-      return S.quest === 2 ? 'Вернитесь ко входу' : S.player.hasKey ? S.dungeon.quest : 'Найдите золотой ключ';
+      if (S.quest === 2) return S.floor ? 'Поднимитесь наверх' : 'Вернитесь ко входу';
+      if (!S.floor) return S.player.hasKey ? 'Найдите спуск на второй этаж' : 'Найдите золотой ключ';
+      return S.player.hasKey ? S.dungeon.quest : 'Найдите лунный ключ';
     }
     function options(type, title, intro, rows) {
       dialog(
@@ -4044,7 +4147,7 @@
               ? 'Вижу, ты принёс находку. Покажи её мне.'
               : S.quest === 3
                 ? 'Ещё одна семья просит вернуть пропажу. Послушаешь?'
-                : 'Мёртвые забрали семейную реликвию. Ищи её в глубине гробницы. За возвращение дам ' +
+                : 'Мёртвые забрали семейную реликвию. Ищи её на втором этаже гробницы. За возвращение дам ' +
                   d.reward +
                   ' золотых.';
         case 'гробница':
@@ -4057,8 +4160,8 @@
         case 'золотой ключ':
           return (
             'Ключ ищи ' +
-            (d.items.find((o) => o.type === 'key')?.x > d.start.x + 6 ? 'в восточном крыле' : 'на юге') +
-            '. Одним ключом откроешь обе двери.'
+            (d.keyHome.x > d.start.x + 6 ? 'в восточном крыле' : 'на юге') +
+            '. Внизу нужен другой ключ, лунный.'
           );
         case 'слухи':
           return a.rumor || 'Ночью слышен звон колокола. А ведь на гряде уже сто лет нет звонницы.';
@@ -4116,7 +4219,7 @@
             ' · ' +
             job.quest +
             '<br><small>' +
-            job.items.find((o) => o.type === 'relic').desc +
+            job.below.items.find((o) => o.type === 'relic').desc +
             '</small></p>';
           if (S.quest === 3) body += '<p class="note">Прежний склеп закроется.</p>';
           actions.push([
@@ -4637,6 +4740,13 @@
     // ===== ТЕСТОВЫЙ ХУК =====
     window.__dbg = {
       topic,
+      valid,
+      generate,
+      world,
+      focus: () => {
+        let a = focus();
+        return a && label(a);
+      },
       skill: (k) => S.player.skills[k],
       chance,
       fps: () => fps,
@@ -4672,7 +4782,7 @@
         paint();
       },
       giveKey() {
-        S.player.hasKey = true;
+        S.player.keysFound[S.floor] = S.player.hasKey = true;
       },
       setClass(id) {
         if (!CLASSES[id]) return;
