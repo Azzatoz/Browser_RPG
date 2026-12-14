@@ -24,6 +24,9 @@
       height: 100%;
     }
 
+    #view {
+      image-rendering: pixelated;
+    }
     #hud {
       touch-action: none;
       background:
@@ -441,6 +444,7 @@
   ><canvas id="hud"></canvas>
   <canvas id="vista"></canvas>
   <div id="veil" hidden><section role="dialog" aria-modal="true" id="panel"></section></div>
+  <script src="three.min.js"></script>
   <script>
     'use strict';
     // ===== ДАННЫЕ =====
@@ -1011,6 +1015,8 @@
       Object.assign(p, inn ? world().start : { x: 19.2, y: 13.5 }, {
         pitch: 0,
         yaw: inn ? 0 : PI,
+        jump: 0,
+        vy: 0,
         swing: null,
         cd: 0,
       });
@@ -1117,6 +1123,8 @@
         player: {
           ...dungeon.start,
           yaw: 0,
+          jump: 0,
+          vy: 0,
           pitch: 0,
           cls,
           ...c,
@@ -1297,7 +1305,7 @@
       S.bolts.push({
         x: p.x,
         y: p.y,
-        h: 0.65,
+        h: 0.65 + p.jump,
         type,
         dx: cos(p.yaw) * v,
         dy: sin(p.yaw) * v,
@@ -1310,7 +1318,7 @@
         for (let j = 0; j < 3; j++) {
           let next = { x: b.x + (b.dx * DT) / 3, y: b.y + (b.dy * DT) / 3 };
           next.h = (b.h ?? 0.65) + ((b.dh || 0) * DT) / 3;
-          let wall = next.h <= 0 || next.h >= 1.38 || solid(d, index(next)),
+          let wall = next.h <= 0 || next.h >= roof || solid(d, index(next)),
             o = d.props.find((a) => !a.broken && next.h < 0.69 && dist(a, next) < 0.34),
             e = d.enemies.find((a) => a.hp > 0 && next.h <= 1.01 && dist(a, next) < 0.31);
           if (wall || o || e) {
@@ -1530,7 +1538,15 @@
       if (keys.ArrowUp || keys.ArrowDown) tilt(((keys.ArrowUp ? 1 : 0) - (keys.ArrowDown ? 1 : 0)) * DT * 1.38);
       p.yaw += ((keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0)) * DT * 2.15;
       p.sneak = !!(keys.KeyC && p.stealth);
-      let v = (DT * p.speed * (p.sneak ? 0.52 : 1)) / Math.max(1, Math.hypot(f, s)),
+      if (keys.Space && !p.jump) {
+        p.vy = 2.48;
+      }
+      keys.Space = false;
+      p.vy -= 7.5 * DT;
+      p.jump = clamp(p.jump + p.vy * DT, 0, 0.43);
+      if (!p.jump) p.vy = 0;
+      p.sprinting = !!((keys.ShiftLeft || keys.ShiftRight) && !p.sneak && (s || f));
+      let v = (DT * p.speed * (p.sneak ? 0.52 : p.sprinting ? 1.66 : 1)) / Math.max(1, Math.hypot(f, s)),
         x = p.x,
         y = p.y;
       move(p, (f * cos(p.yaw) - s * sin(p.yaw)) * v, (f * sin(p.yaw) + s * cos(p.yaw)) * v);
@@ -1569,35 +1585,272 @@
     const $ = (id) => document.getElementById(id),
       view = $('view'),
       hud = $('hud'),
-      ui = hud.getContext('2d'),
-      g = view.getContext('2d', { alpha: false }),
-      stone = sheet(1),
-      stoneCtx = stone.getContext('2d', { alpha: false });
+      ui = hud.getContext('2d');
     function sheet(w, h = w) {
       let c = document.createElement('canvas');
       c.width = w;
       c.height = h;
       return c;
     }
-    let W, H, F, horizon, buffer, px, zbuf, tex, light, cam, texSeed;
+    // Мир хранит координаты на плоскости XY. В WebGL вертикаль Y, координата карты y идёт по Z.
+    const T = THREE,
+      renderer = new T.WebGLRenderer({ canvas: view, antialias: false }),
+      camera = new T.PerspectiveCamera(64, 1, 0.028, 65),
+      levelScene = new T.Scene(),
+      materials = new Map(),
+      units = new Map(),
+      lamps3 = [],
+      objects = new Map();
+    let built, ambient, skyLight;
+    const roof = 1.68;
     function resize() {
-      H = 270;
-      W = clamp(Math.round((H * innerWidth) / innerHeight), 280, 760);
-      F = W * 0.62;
-      stone.width = W;
-      stone.height = H;
-      view.width = Math.min(W * 2, innerWidth);
-      view.height = Math.min(H * 2, innerHeight);
-      hudKey = '';
       hud.width = innerWidth;
       hud.height = innerHeight;
-      g.imageSmoothingEnabled = true;
-      ui.imageSmoothingEnabled = true;
-      g.setTransform(view.width / W, 0, 0, view.height / H, 0, 0);
-      buffer = g.createImageData(W, H);
-      px = new Uint32Array(buffer.data.buffer);
-      zbuf = new Float32Array(W);
+      hudKey = '';
+      renderer.setSize(innerWidth * 0.65, innerHeight * 0.65, false);
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
     }
+    function mapTexture(c) {
+      const m = new T.CanvasTexture(c);
+      m.magFilter = m.minFilter = T.NearestFilter;
+      m.generateMipmaps = false;
+      m.wrapS = m.wrapT = T.RepeatWrapping;
+      return m;
+    }
+    function material(key) {
+      if (materials.has(key)) return materials.get(key);
+      const glowing = key.startsWith('!');
+      const options = { vertexColors: true };
+      if (key.startsWith('tile'))
+        options.map = mapTexture(texture(+key.slice(4), world().seed + Number(key.slice(4))));
+      if (key.startsWith('prop')) options.map = mapTexture(propArt(key.slice(4)));
+      let m = glowing ? new T.MeshBasicMaterial(options) : new T.MeshLambertMaterial(options);
+      materials.set(key, m);
+      return m;
+    }
+    // Объединяем треугольники по материалам. У каждого узла анимации свой локальный пакет.
+    function group(parent, x = 0, y = 0, z = 0) {
+      const o = new T.Group();
+      o.position.set(x, y, z);
+      parent.add(o);
+      return o;
+    }
+    function shape(o, kind, x, y, z, w, h, d, color, key = 'flat', rx = 0, ry = 0, rz = 0) {
+      if (!units.has(kind)) {
+        let a =
+          kind === 'box'
+            ? new T.BoxGeometry()
+            : kind === 'face'
+              ? new T.PlaneGeometry()
+              : kind === 'rock'
+                ? new T.DodecahedronGeometry(0.5)
+                : kind === 'gem'
+                  ? new T.OctahedronGeometry(0.5)
+                  : new T.CylinderGeometry(
+                      kind === 'cone' ? 0 : kind === 'cap' ? 0.24 : 0.5,
+                      0.5,
+                      1,
+                      kind === 'hex' ? 6 : 8,
+                      1,
+                      false,
+                    );
+        units.set(kind, a.index ? a.toNonIndexed() : a);
+      }
+      const a = units.get(kind),
+        m = new T.Matrix4().compose(
+          new T.Vector3(x, y, z),
+          new T.Quaternion().setFromEuler(new T.Euler(rx, ry, rz, 'YXZ')),
+          new T.Vector3(w, h, d),
+        ),
+        n = new T.Matrix3().getNormalMatrix(m),
+        v = new T.Vector3(),
+        c = new T.Color(color);
+      const data = (o.userData.batches ??= new Map());
+      if (!data.has(key)) data.set(key, { position: [], normal: [], color: [], uv: [] });
+      const b = data.get(key),
+        src = a.attributes;
+      for (let i = 0; i < src.position.count; i++) {
+        v.fromBufferAttribute(src.position, i).applyMatrix4(m);
+        b.position.push(v.x, v.y, v.z);
+        v.fromBufferAttribute(src.normal, i).applyNormalMatrix(n);
+        b.normal.push(v.x, v.y, v.z);
+        b.color.push(c.r, c.g, c.b);
+        b.uv.push(src.uv.getX(i), src.uv.getY(i));
+      }
+    }
+    function bake(root) {
+      for (const o of [...root.children]) if (o.isGroup) bake(o);
+      const batches = root.userData.batches;
+      if (!batches) return root;
+      for (const [key, data] of batches) {
+        let geo = new T.BufferGeometry();
+        for (const [k, v] of Object.entries(data))
+          geo.setAttribute(k, new T.Float32BufferAttribute(v, k === 'uv' ? 2 : 3));
+        root.add(new T.Mesh(geo, material(key)));
+      }
+      delete root.userData.batches;
+      return root;
+    }
+
+    const box = (o, ...args) => shape(o, 'box', ...args);
+    function disposeGroup(o) {
+      o.traverse((child) => child.geometry?.dispose());
+      o.removeFromParent();
+    }
+    function floorAt(x, y) {
+      return 0;
+    }
+    function interior(d, root) {
+      const inn = S.location === 'inn',
+        beam = inn ? 0x593024 : 0x565260;
+      for (let i = 0; i < d.tiles.length; i++) {
+        if (!d.tiles[i]) continue;
+        const { x, y } = center(i);
+        shape(root, 'face', x, 0, y, 1, 1, 1, 0xffffff, 'tile1', -PI / 2);
+        shape(root, 'face', x, roof, y, 1, 1, 1, 0xffffff, 'tile2', PI / 2);
+        for (let k of dirs)
+          if (!d.tiles[i + k]) {
+            const a = center(i + k),
+              u = (x + a.x) / 2,
+              v = (y + a.y) / 2,
+              rot = Math.atan2(x - a.x, y - a.y);
+            let kind = inn ? [4, 0, 5, 4, 0][i % 5] : 0;
+            shape(root, 'face', u, roof / 2, v, 1, roof, 1, 0xffffff, 'tile' + kind, 0, rot);
+            if (!inn && i % 5 === 0) {
+              const trim = (x, y, z, w, h, b, col, form = 'box') =>
+                shape(
+                  root,
+                  form,
+                  u + cos(rot) * x + sin(rot) * z,
+                  y,
+                  v - sin(rot) * x + cos(rot) * z,
+                  w,
+                  h,
+                  b,
+                  col,
+                  'flat',
+                  0,
+                  rot,
+                );
+              trim(0, 0.91, 0.01, 0.46, 0.74, 0.03, 0x231e2b);
+              for (let s of [-1, 1]) trim(0.25 * s, 0.91, 0.04, 0.055, 0.83, 0.09, beam);
+              for (let j of [0.52, 1.3]) trim(0, j, 0.045, 0.58, 0.07, 0.12, 0x898076);
+              trim(0, 0.91, 0.05, 0.15, 0.39, 0.09, 0xb58a50, 'gem');
+            }
+          }
+      }
+      for (let i = 1; i < N * N - 1; i++) {
+        if (d.tiles[i] || !dirs.every((k) => d.tiles[i + k])) continue;
+        let { x, y } = center(i);
+        for (let h of [0.11, roof - 0.11]) box(root, x, h, y, 1.12, 0.2, 1.12, beam);
+      }
+      for (let room of d.rooms || [{ x: 15, y: 14, w: 5, h: 3 }]) {
+        for (let sign of [-1, 1]) {
+          let x = room.x + 0.5 + sign * room.w,
+            z = room.y + 0.5;
+          for (let offset of [-room.h, room.h]) {
+            if (!d.tiles[cell(x, z + offset)]) continue;
+            let u = x + sign * 0.37,
+              v = z + offset + Math.sign(offset) * 0.37;
+            shape(root, 'hex', u, 0.84, v, 0.3, roof, 0.3, beam);
+            for (let j of [0.1, 1.46, 1.59]) shape(root, 'hex', u, j, v, 0.4, 0.12, 0.4, 0x928578);
+          }
+        }
+        if (inn) for (let x = 11; x <= 20; x += 2) box(root, x, 1.55, 14, 0.18, 0.22, 8, 0x3e201b);
+      }
+    }
+    function gateModel(o, a) {
+      o.rotation.y = a.rot ?? (S.location === 'inn' ? -PI / 2 : PI / 2);
+      box(o, 0, 0.63, 0, 0.97, 1.26, 0.11, 0xffffff, a.type === 'gate' ? 'propgate' : 'tile3');
+      for (let s of [-1, 1]) box(o, s * 0.495, 0.66, 0, 0.07, 1.32, 0.19, 0x4a3830);
+      box(o, 0, 1.31, 0, 1.12, 0.09, 0.19, 0x987651);
+      if (a.locked) shape(o, 'gem', 0, 0.71, 0, 0.17, 0.27, 0.25, 0xffbf4f, '!gold');
+    }
+    function buildLevel(d) {
+      for (const child of [...levelScene.children]) disposeGroup(child);
+      for (const m of materials.values()) {
+        m.map?.dispose();
+        m.dispose();
+      }
+      materials.clear();
+      objects.clear();
+      lamps3.length = 0;
+      built = d;
+      levelScene.background = new T.Color(0x191927);
+      levelScene.fog = new T.FogExp2(0x212332, 0.116);
+      ambient = new T.AmbientLight(0xffead9, 0.26);
+      skyLight = new T.HemisphereLight(0xa6c8ff, 0x675259, 0.57);
+      levelScene.add(ambient, skyLight);
+      for (let i = 0; i < 6; i++) {
+        let l = new T.PointLight(0xffac55, 1, 4, 2);
+        levelScene.add(l);
+        lamps3.push(l);
+      }
+      let root = group(levelScene);
+      interior(d, root);
+      for (let a of d.lights) {
+        let { x, y: z } = a;
+        shape(root, 'hex', x, 0.87, z, 0.048, 0.39, 0.048, 0x4d3021);
+        shape(root, 'cap', x, 1.02, z, 0.14, 0.12, 0.14, 0x49332b, 'flat', PI);
+        shape(root, 'cone', x, 1.18, z, 0.12, 0.26, 0.12, 0xff9827, '!lit', 0, 0, 0.13);
+        shape(root, 'cone', x, 1.13, z, 0.128, 0.18, 0.128, 0xffed96, '!lit');
+      }
+      bake(root);
+    }
+    function syncCamera(p) {
+      camera.position.set(p.x, floorAt(p.x, p.y) + 0.65 + p.jump + (p.moving ? 0.009 * sin(p.stride) : 0), p.y);
+      camera.rotation.set(p.pitch + shake * 0.002 * cos(S.tick * 5), -PI / 2 - p.yaw, 0, 'YXZ');
+      camera.updateMatrixWorld();
+    }
+    function lights(d, p) {
+      let sources = [
+        ...S.bursts,
+        ...S.bolts.filter((b) => b.type !== 'arrow'),
+        ...d.lights.slice().sort((a, b) => dist(p, a) - dist(p, b)),
+      ];
+      lamps3.forEach((l, i) => {
+        const a = sources[i];
+        if (!a) {
+          l.intensity = 0;
+          return;
+        }
+        l.position.set(a.x, a.h ?? 1.13, a.y);
+        l.color.setHex(a.type === 'ice' ? 0x5cceff : a.h != null ? 0xff6222 : 0xff9a47);
+        l.intensity = a.life ? a.life * 18 : a.h != null ? 3.7 : 1.55 + 0.12 * sin(S.time * 9 + a.phase);
+      });
+    }
+    function displayObject(o, a, d) {
+      if (a === d.exit || a.open != null) {
+        gateModel(o, a);
+        if (a.open != null) o.rotation.y = d.tiles[index(a) + 1] ? PI / 2 : 0;
+      }
+    }
+    function drawWorld() {
+      let d = world(),
+        p = S.player;
+      if (d !== built) buildLevel(d);
+      syncCamera(p);
+      lights(d, p);
+      const active = new Set([d.exit, ...d.doors.filter((a) => a.open < 1)]);
+      for (const [a, o] of objects)
+        if (!active.has(a)) {
+          disposeGroup(o);
+          objects.delete(a);
+        }
+      for (let a of active) {
+        let o = objects.get(a);
+        if (!o) {
+          o = group(levelScene);
+          objects.set(a, o);
+          displayObject(o, a, d);
+          bake(o);
+        }
+        o.position.set(a.x, floorAt(a.x, a.y) + (a.open || 0) * 1.5, a.y);
+      }
+      renderer.render(levelScene, camera);
+    }
+
     const rgb = (r, g, b) => 'rgb(' + r + ',' + g + ',' + b + ')';
     function texture(kind, seed) {
       let c = sheet(128),
@@ -1766,210 +2019,9 @@
         let v = n(15) - 7;
         for (let j = 0; j < 3; j++) a.data[i + j] += v;
       }
-      return a.data;
+      t.putImageData(a, 0, 0);
+      return c;
     }
-    function prepare() {
-      let d = world();
-      texSeed = d;
-      tex = [0, 1, 2, 3, 4, 5].map((k) => texture(k, d.seed + k));
-      light = new Float32Array(N * N * 16);
-      for (let l of d.lights)
-        for (let i = -16; i <= 16; i++)
-          for (let j = -16; j <= 16; j++) {
-            let h = 1 / (1 + (i * i + j * j) * 0.027) - 0.12;
-            if (h > 0) light[(Math.floor(l.y * 4) + j) * N * 4 + Math.floor(l.x * 4) + i] += h;
-          }
-    }
-    function shade(t, i, x, y, b, v) {
-      let a = x * 4,
-        c = y * 4,
-        k = (a | 0) + (c | 0) * N * 4,
-        u = a - (a | 0),
-        w = c - (c | 0);
-      let l =
-        ((light[k] * (1 - u) + light[k + 1] * u) * (1 - w) +
-          (light[k + N * 4] * (1 - u) + light[k + N * 4 + 1] * u) * w) *
-        v;
-      let red = 0.49 + l * 1.72,
-        green = 0.71 + l * 0.81,
-        blue = 0.9 + l * 0.135;
-      if (t === tex[4] && t[i + 2] > t[i] * 1.6) {
-        red = 0.65;
-        green = 1.28;
-        blue = 1.44;
-      }
-      // Цветные источники
-
-      for (let j = 0; j < lamps.length; j++) {
-        let a = lamps[j],
-          u = a.x - x,
-          w = a.y - y,
-          f = a.power / (1 + u * u * 1.9 + w * w * 1.9);
-        if (a.type === 'ice') {
-          blue += f * 2.6;
-          green += f * 1.35;
-        } else {
-          red += f * 2.7;
-          green += f;
-          blue += f * 0.17;
-        }
-      }
-      return (
-        0xff000000 |
-        (Math.min(255, 5 + t[i] * b * red) | 0) |
-        (Math.min(255, 7 + t[i + 1] * b * green) << 8) |
-        (Math.min(255, 13 + t[i + 2] * b * blue) << 16)
-      );
-    }
-    const edgeShade = Array.from({ length: 128 }, (_, v) => 0.74 + 0.26 * sin((v / 128) * PI));
-    let lamps = [];
-    function scene() {
-      lamps = [
-        ...S.bolts.filter((a) => a.type !== 'arrow').map((a) => ({ ...a, power: 1.7 })),
-        ...S.bursts.map((a) => ({ ...a, power: a.life * 14 })),
-      ];
-      let d = world(),
-        p = S.player;
-      if (texSeed !== d) prepare();
-      let look = p.yaw,
-        dx = cos(look),
-        dy = sin(look),
-        sway = p.moving ? sin(p.stride) * 2 : 0;
-      horizon = (H / 2 + F * Math.tan(p.pitch || 0) + sway + shake * cos(S.tick * 5) + (p.cd > 0.23 ? 2 : 0)) | 0;
-      cam = { x: p.x, y: p.y, dx, dy };
-      const eye = 0.65,
-        high = 1.38,
-        flame = 1 + sin(S.time * 9) * 0.055 + sin(S.time * 17) * 0.034;
-      px.fill(0xff0d0705);
-      for (let col = 0; col < W; col++) {
-        let q = (col - W * 0.5) / F,
-          rx = dx - dy * q,
-          ry = dy + dx * q,
-          x = p.x | 0,
-          y = p.y | 0,
-          ax = Math.abs(1 / rx),
-          ay = Math.abs(1 / ry),
-          sx = rx < 0 ? -1 : 1,
-          sy = ry < 0 ? -1 : 1;
-        let tx = (rx < 0 ? p.x - x : x + 1 - p.x) * ax,
-          ty = (ry < 0 ? p.y - y : y + 1 - p.y) * ay,
-          z,
-          side,
-          door;
-        for (let n = 0; n < 64; n++) {
-          if (tx < ty) {
-            side = 0;
-            z = tx;
-            tx += ax;
-            x += sx;
-          } else {
-            side = 1;
-            z = ty;
-            ty += ay;
-            y += sy;
-          }
-          if (!d.tiles[x + y * N]) break;
-          // Закрытые двери
-          for (let j = 0; j < d.doors.length; j++) {
-            let a = d.doors[j];
-            if (a.open < 1 && index(a) === x + y * N) {
-              door = a;
-              break;
-            }
-          }
-          if (door) break;
-        }
-        zbuf[col] = z;
-        let wx = p.x + rx * z,
-          wy = p.y + ry * z,
-          u = ((side ? wx : wy) * 128) & 127;
-        let top = horizon - ((high - eye) * F) / z,
-          bottom = horizon + (eye * F) / z,
-          b = (side ? 0.83 : 1.04) / (1 + z * z * 0.023),
-          t = tex[door ? 3 : S.location === 'inn' ? [4, 0, 4, 5][(x + 3 * y) % 4] : 0];
-        if (door) {
-          top -= door.open * (bottom - top);
-          bottom -= (door.open * high * F) / z;
-        }
-        for (let j = Math.max(0, Math.floor(top)); j < Math.min(H, bottom); j++) {
-          let v = clamp((((j - top) * 128) / (bottom - top)) | 0, 0, 127);
-          px[col + j * W] = shade(t, (u + 128 * v) * 4, wx, wy, b * edgeShade[v], flame);
-        }
-      }
-      for (let j = 0; j < H; j++) {
-        let floor = j > horizon,
-          z = (F * (floor ? eye : high - eye)) / Math.max(1, Math.abs(j - horizon));
-        if (z > 19) continue;
-        let sx = (-dy * z) / F,
-          sy = (dx * z) / F,
-          x = p.x + z * dx - sx * W * 0.5,
-          y = p.y + z * dy - sy * W * 0.5,
-          t = tex[floor ? 1 : 2];
-        let b = (floor ? 0.81 : 0.45) / (1 + z * z * 0.026);
-        for (let i = j * W; i < (j + 1) * W; i++, x += sx, y += sy) {
-          if (z >= zbuf[i - j * W]) continue;
-          let u = (x * 128) & 127,
-            v = (y * 128) & 127;
-          px[i] = shade(t, (u + v * 128) * 4, x, y, b, flame * (floor ? 0.92 : 0.7));
-        }
-      }
-
-      stoneCtx.putImageData(buffer, 0, 0);
-      g.drawImage(stone, 0, 0);
-      sprites(d);
-
-      effects();
-      hands();
-    }
-    function project(a, h = 0.65) {
-      let x = a.x - cam.x,
-        y = a.y - cam.y,
-        z = x * cam.dx + y * cam.dy;
-      return { z, x: W * 0.5 + ((y * cam.dx - x * cam.dy) * F) / z, y: horizon + ((0.65 - h) * F) / z, k: F / z };
-    }
-    function halo(x, y, r, c) {
-      let grad = g.createRadialGradient(x, y, 0, x, y, r);
-      grad.addColorStop(0, c);
-      grad.addColorStop(1, '#ff630000');
-      g.fillStyle = grad;
-      g.fillRect(x - r, y - r, 2 * r, 2 * r);
-    }
-    function torch(l) {
-      let a = project(l, 0.91);
-      if (a.z < 0.22 || a.z > 14 || a.x < 0 || a.x >= W || zbuf[a.x | 0] < a.z - 0.08) return;
-      let v = S.time * 9 + l.phase;
-      g.save();
-      g.translate(a.x, a.y);
-      g.scale(a.k / 110, a.k / 110);
-      function box(x, y, w, h, c) {
-        g.fillStyle = c;
-        g.fillRect(x, y, w, h);
-      }
-      box(-3, 0, 6, 28, '#22161a');
-      box(-2, 1, 2, 25, '#914821');
-      box(-6, -1, 12, 8, '#261e20');
-      box(-6, 0, 12, 2, '#bf7933');
-      box(-5, 5, 10, 1, '#c79a5a');
-      halo(0, -7, 44, '#ff6819ab');
-      halo(0, -7, 20, '#ff9614c7');
-      const { P, L, G, E } = brushes(g);
-      P('#392127', 'M-8 -3H8L5 6H-5Z', '#f0a64f', 0.75);
-      for (let j = 0; j < 3; j++) {
-        g.save();
-        g.scale(1 - j * 0.2, 1 - j * 0.21);
-        g.rotate(sin(v + j) * 0.11);
-        P(
-          ['#ff6613', '#ffbd1a', '#fff6bd'][j],
-          'M-5 0Q-10 -4 -4 -16Q-3 -8 0 -12Q4 -19 0 -26Q9 -19 5 -10Q10 -7 5 0Z',
-        );
-        g.restore();
-      }
-
-      for (let i = 0; i < 5; i++) box(sin(i + v * 0.45) * 6, -15 - ((S.time * 16 + i * 7) % 17), 1, 2, '#ffcf53');
-      g.restore();
-    }
-
-    // Материалы и векторные контуры рисуются один раз на холсте нужного размера.
     let cache = {};
     function brushes(t) {
       const P = (fill, d, edge, w = 1) => {
@@ -2286,12 +2338,9 @@
       B(left, 675, w * 1.1, 260, G(0, 675, 0, 900, '#020a1100', '#050a12db'));
       grain(t, r, 22);
     }
-    function art(type) {
+    function iconArt(type) {
       if (cache[type]) return cache[type];
-      if (type.startsWith('npc')) return (cache[type] = person(type));
-      if (type.startsWith('sk-')) return (cache[type] = undead(type.slice(3)));
-      if (['table', 'barrel', 'oil', 'crate', 'opened', 'tomb', 'gate'].includes(type))
-        return (cache[type] = propArt(type));
+
       let c = sheet(192),
         t = c.getContext('2d');
       t.translate(9, 9);
@@ -2489,314 +2538,7 @@
       grain(t, random(9), 24);
       return (cache[type] = c);
     }
-    function person(type) {
-      let [look, n] = type.slice(3).split('-').map(Number),
-        r = random(look),
-        host = n === 0,
-        female = n === 1 || n === 4,
-        hood = n === 3 || n === 5,
-        beard = !female && (host || n === 2 || r() > 0.5);
-      let c = sheet(450, 900),
-        t = c.getContext('2d');
-      t.scale(1.5, 1.5);
-      t.translate(150, 0);
-      if (female) t.scale(0.86, 1);
-      let { P, L, B, E, G, R } = brushes(t),
-        ink = '#120f19',
-        shadow = '#30181d',
-        rim = '#ecae60',
-        brass = G(-38, 0, 39, 23, '#60351d', '#ffd892', '#b67a31', '#66341b', '#f3be63');
-      const suit = host ? '#476065' : ['#a24430', '#287568', '#485b81', '#8f5043', '#6b4260'][look % 5],
-        hair = host
-          ? '#713822'
-          : n === 2
-            ? '#a4937d'
-            : ['#833d24', '#583426', '#462325', '#3f2825', '#944319'][look % 5];
-      let vest = G(-89, 172, 78, 149, '#231923', suit, '#252029', '#171820', suit);
-      let shirt = G(-80, 119, 79, 201, '#9b7955', '#edd2a0', '#9c8062', '#604444', '#dbac77'),
-        skin = G(-38, 30, 27, 42, '#a04f32', '#e49965', '#e6a16c', '#aa5538', '#663224');
-      // Обувь и подол
-      for (let d of [-1, 1]) {
-        t.save();
-        t.scale(d, 1);
-        P(
-          '#241d25',
-          'M0 282L78 285 69 380 73 410 58 527 71 554 99 570 99 584 45 588 26 578 18 452 13 387 -3 332Z',
-          ink,
-          4,
-        );
-        P('#47313a', 'M17 355L63 335 67 358 38 383 65 377 37 401 20 389Z');
-        P(
-          G(20, 0, 69, 0, '#1f1518', '#5a382a', '#24181c'),
-          'M10 392L78 383 72 421 65 517 76 553 100 570 102 580 48 584 25 574Z',
-          ink,
-          3,
-        );
-        for (let y of [399, 414, 495, 530]) {
-          L('#855037', 8, 'M20 ' + y + 'l48 -6');
-          B(48, y - 9, 11, 11, brass);
-          B(50, y - 7, 7, 7, ink);
-        }
-        L('#93654a', 3, 'M65 424L59 485 M39 551Q61 536 73 547M61 571L91 568');
-        t.restore();
-      }
-      if (hood || female) P(vest, 'M-79 118L-121 488 -66 454 -33 470 0 405 45 471 124 502 78 120Z', ink, 4);
-      P(
-        vest,
-        'M-37 93L-87 119 -75 203 -62 273 -84 339 -21 364 -2 303 23 363 86 345 59 264 74 190 84 120 27 95Z',
-        ink,
-        4,
-      );
-      P(shirt, 'M-35 104L-3 198 30 101Z');
-      P('#352228', 'M-72 140L-38 117 -3 206 -16 232 -75 190Z');
-      L(brass, 3, 'M-33 103L-11 184 -21 276M30 102L13 174 18 275');
-      // Пышные рукава, манжеты и перчатки
-      for (let d of [-1, 1]) {
-        t.save();
-        t.scale(d, 1);
-        P(
-          host ? shirt : vest,
-          'M73 117Q104 112 115 148L121 176 115 186 123 206 115 222 118 238 81 245 68 200 72 175 59 151Z',
-          ink,
-          3,
-        );
-        P('#31171f68', 'M78 132L81 170 113 148 89 179 113 171 78 197 104 193 81 218 74 188Z');
-        L('#ffd89490', 2, 'M80 120Q108 115 112 158M86 181L114 166M86 211L116 197');
-        P(host ? '#b0835b' : '#503223', 'M73 211L114 203 122 210 119 231 75 240 68 222Z', ink, 3);
-        L(rim, 2, 'M72 218L120 210M77 233L119 224');
-        P(skin, 'M80 239L112 233Q119 251 110 267L72 317 49 296 77 259Z', shadow, 3);
-        P('#573224', 'M82 259L102 275 77 318 46 298Z', ink, 3);
-        L('#b8804a', 4, 'M74 269L98 284M55 293L83 309');
-        P(skin, 'M53 294L76 309 63 340 48 345 31 330 35 304Z', ink, 2);
-        for (let j = 0; j < 4; j++) L('#713528', 2, 'M' + (38 + j * 7) + ' ' + (316 + j * 3) + 'l-4 12');
-        P('#956042', 'M35 305L24 317 26 326 40 315 47 304Z', shadow, 2);
-        t.restore();
-      }
-      if (n === 1 || n === 4) {
-        P(vest, 'M-63 264Q-44 305 -106 514L-58 539 -32 523 -7 475 22 530 104 504 60 261Z', ink, 3);
-        for (let j = 0; j < 7; j++) {
-          let x = j * 22 - 65;
-          L('#120e1769', 4, 'M' + x * 0.7 + ' 307L' + x + ' 495');
-        }
-        L(brass, 3, 'M-98 496L-51 518 -16 493M25 511L88 491');
-      }
-      if (n === 2) {
-        P('#30303a', 'M-64 110L-14 172 9 186 78 115 56 108 7 147 -27 137Z', brass, 2);
-        E(3, 162, 20, 20, brass, ink, 3);
-        E(3, 162, 15, 15, '#443451');
-        P(rim, 'M3 149L9 163 2 174 -4 163Z');
-      }
-      if (n === 3 || n === 5) {
-        P(vest, 'M-105 139L-51 92 16 130 62 99 104 156 81 204 55 172 -21 199 -47 169 -83 213Z', ink, 2);
-        L(brass, 2, 'M-86 143L-19 179 83 143');
-        E(10, 156, 15, 15, brass, ink, 2);
-        E(10, 156, 10, 10, suit);
-      }
-      if (host) {
-        P(
-          G(-50, 133, 66, 417, '#915032', '#603827', '#382327', '#603326'),
-          'M-41 139L37 139 71 236 55 274 69 407 -57 426 -71 267 -62 201Z',
-          ink,
-          3,
-        );
-        L('#44221b', 10, 'M-35 143L-45 99M34 140L40 103');
-        L('#d7985d', 1.8, 'M-58 263L-48 411 58 398M-40 145L36 145');
-        for (let i = 0; i < 60; i++)
-          L('#ffc37327', r() * 2, 'M' + (r() * 86 - 43) + ' ' + (151 + r() * 243) + 'l' + r() * 15 + ' -14');
-        E(0, 194, 26, 26, null, '#d7a36477', 2);
-        P('#d7a36476', 'M-20 177L6 186 19 181 12 197 -6 216 -3 197Z');
-      }
-      P('#382125', 'M-72 237Q1 253 69 235L65 272Q3 285 -68 268Z', ink, 4);
-      L('#965336', 3, 'M-66 242Q-4 257 66 241');
-      B(-22, 246, 41, 30, brass);
-      B(-17, 250, 31, 21, '#2d1d1b');
-      B(-1, 258, 23, 4, rim);
-      for (let x of [-55, -36, 31, 50]) E(x, 257, 3, 3, brass);
-      if (!host) P('#201d28', 'M-69 111L-54 104 71 234 61 249Z', brass, 2);
-      E(-41, 137, 12, 12, brass, ink, 2);
-      E(-41, 137, 7, 7, suit);
-      // Лицо, свет со стороны очага
-      t.save();
-      t.translate(-3, 6);
-      if (female) t.scale(1.1, 0.98);
-      if (female || hood)
-        P(
-          hood ? vest : hair,
-          'M-60 133Q-39 108 -47 57Q-55 14 -10 0Q49 0 44 66L61 156 32 139 0 104 -16 146Z',
-          ink,
-          3,
-        );
-      P('#853e29', 'M-24 64L-24 97 -4 117 25 92 20 63Z');
-      for (let x of [-36, 34]) E(x, 53, 8, 14, '#a75939', shadow, 2);
-      P(skin, 'M-34 25Q-26 8 9 10L32 28 33 60 23 85 6 100 -13 98 -32 77 -38 48Z', shadow, 2);
-      P('#f1b176', 'M-31 31L-8 20 11 28 8 38 -7 45 -25 39 -33 52Z');
-      P('#ffcd8b', 'M-34 45L-26 35 -30 53 -16 59 -27 63 -34 59Z');
-      P('#683026', 'M22 30L33 27 32 63 12 79 15 65 23 57 13 49Z');
-      P('#8a422d', 'M-33 62L-18 65 -9 75 -12 90 -26 79Z');
-      for (let d of [-1, 1]) {
-        t.save();
-        t.scale(d, 1);
-        P('#6d3527', 'M3 42L24 39 29 45 20 58 9 55Z');
-        P('#f4bf8e', 'M7 50Q17 44 24 48L19 52 11 53Z', shadow, 1);
-        E(14, 50, 3.8, 3.7, '#25151a');
-        E(13, 49, 1.25, 1.15, '#ffdea0');
-        P('#392023', female ? 'M5 43L20 38 29 42 17 41 6 46Z' : 'M4 40L22 36 30 40 18 41 7 47Z');
-        L('#783b2f', 1.3, 'M10 55Q19 59 26 52M19 58L27 57M21 65L13 69');
-        t.restore();
-      }
-      P('#aa5238', 'M-3 43L-11 64 -3 68 9 64 1 43Z');
-      P('#ed9460', 'M-5 45L-10 62 -2 62 1 55Z');
-      L('#673328', 2, 'M-10 65L-6 64 -2 67 6 64');
-      P('#79312a', 'M-15 76L-5 73 0 74 6 72 15 73 4 80 -6 80Z');
-      L('#28141b', 1.4, 'M-14 76Q-1 75 16 73');
-      L('#ffc484', 1.5, 'M-8 77L1 78');
-      if (!female) {
-        L('#974c33', 1, 'M-18 31L-8 32 10 30M-11 28L5 27');
-        P(
-          hair,
-          'M-37 58L-41 31 -38 17 -29 14 -22 5 -10 8 6 0 22 8 33 7 37 23 41 28 31 62 28 37 17 23 10 28 -12 21 -34 31Z',
-          ink,
-          2,
-        );
-      } else {
-        P(hair, 'M-34 69Q-54 13 -14 6Q39 -13 39 49L45 80 29 57 21 29 14 24Q-22 48 -34 38L-39 116Z');
-        L('#cc8251', 2, 'M-42 47Q-34 31 -3 22L8 13M21 18Q38 27 34 56');
-      }
-      if (beard) {
-        P(
-          hair,
-          'M-36 53L-26 73 -18 69 -13 76 1 86 16 71 22 73 33 54 34 86 26 102 27 115 14 110 5 124 -4 117 -10 122 -16 111 -23 113 -22 106 -37 92Z',
-          ink,
-          2,
-        );
-        P('#27131e7d', 'M8 84L20 74 30 71 27 93 19 106 18 98 6 114Z');
-        for (let i = 0; i < 58; i++) {
-          let x = r() * 56 - 28,
-            y = 83 + r() * (26 - Math.abs(x) * 0.42);
-          L(
-            i % 4 === 0 ? '#ebbc858e' : '#301a228c',
-            0.85 + r(),
-            'M' + x + ' ' + y + 'q' + -x * 0.22 + ' 6 ' + -x * 0.13 + ' ' + (r() * 12 + 3),
-          );
-        }
-        P('#573022', 'M-3 70Q-15 61 -28 82L-14 79 -2 73 16 78 26 83Q17 62 1 69Z');
-        L('#c38952', 1.4, 'M-22 76L-12 69 -6 70M5 69L15 71 23 78');
-      }
-      if (hood) {
-        P(vest, 'M-54 82Q-63 23 -18 -3L13 -4 48 21 58 85 39 55 12 24 -16 28 -33 41Z', ink, 3);
-        L(brass, 2, 'M-54 82L-30 37 9 20 38 47 56 85');
-      } else if (!female) {
-        for (let i = 0; i < 36; i++) {
-          let x = r() * 63 - 31;
-          L(i % 3 ? '#ffc18d49' : '#180e19a8', 1.3, 'M' + x + ' ' + (6 + Math.abs(x) * 0.36 + r() * 8) + 'l-7 8');
-        }
-      }
-      L('#ffbd75', 1.7, 'M-41 46L-40 55 -34 67M-34 76L-29 90');
-      t.restore();
-      grain(t, r, 22);
-      return c;
-    }
-    function undead(f) {
-      let c = sheet(490, 740),
-        t = c.getContext('2d');
-      t.scale(2, 2);
-      t.translate(121, 0);
-      let { P, L, B, E, G, R } = brushes(t),
-        bone = '#d5c7a6',
-        hi = '#f6e5bb',
-        ink = '#110e17',
-        gold = '#c39556',
-        steel = G(-52, 0, 66, 2, '#445764', '#191c29', '#67828b', '#19202a', '#506575');
-      let up = f === 'windup',
-        walk = f === 'walk1' ? 9 : f === 'walk2' ? -8 : 0,
-        attack = f === 'strike';
-      function limb(x, y, u, v, size = 11) {
-        let path = 'M' + x + ' ' + y + 'L' + u + ' ' + v;
-        L(ink, size + 5, path);
-        L('#806749', size, path);
-        L(bone, size * 0.67, path);
-        L(hi, 2, path);
-        E(u, v, size * 0.7, size * 0.62, bone, ink, 2);
-      }
-      if (f === 'dead') {
-        for (let i = 0; i < 8; i++) limb(i * 18 - 95, 346 + sin(i) * 10, i * 17 - 52, 347 + cos(i) * 14, 6);
-        t.translate(0, 231);
-        t.rotate(0.05);
-      } else {
-        P(
-          G(-72, 146, 30, 308, '#721f24', '#321521', '#130f18'),
-          'M-40 114L36 113 69 242 80 325 47 303 35 319 26 286 -12 309 -29 280 -61 327 -60 302 -82 320Z',
-        );
-        for (let d of [-1, 1]) {
-          let a = d * 24,
-            b = d * 34 + walk;
-          limb(a, 215, b, 272 - walk * d, 14);
-          limb(b, 272 - walk * d, d * 39, 347 - walk * d, 10);
-          limb(b + d * 7, 274 - walk * d, d * 47, 342 - walk * d, 4);
-          t.save();
-          t.translate(d * 40, 347 - walk * d);
-          P(steel, 'M-15 -27L11 -27 18 2 9 10 -21 9 -23 2 -12 -8Z', ink, 3);
-          t.restore();
-        }
-        if (f === 'hit') t.rotate(0.08);
-        P(steel, 'M-48 114L-16 106 21 107 49 117 44 156 29 188 -32 188 -49 158Z', gold, 2);
-        for (let i = 0; i < 7; i++) {
-          let y = 116 + i * 10;
-          L(ink, 8, 'M-34 ' + y + 'q34 23 68 0');
-          L(bone, 5, 'M-34 ' + y + 'q34 23 68 0');
-        }
-        P(steel, 'M-31 184L31 184 45 226 13 235 1 211 -14 236 -47 224Z', gold, 2);
-        B(-4, 119, 8, 66, bone);
-        B(-36, 184, 72, 16, '#4e3026');
-        B(-11, 181, 22, 22, gold);
-        B(-7, 185, 14, 14, ink);
-        limb(48, 121, 63, 167);
-        limb(63, 167, 59, 201);
-        let x = up ? -79 : attack ? 0 : -73,
-          y = up ? 48 : attack ? 157 : 186;
-        limb(-44, 122, -81, up ? 97 : 157);
-        limb(-81, up ? 97 : 157, x, y);
-        t.save();
-        t.translate(x, y);
-        t.rotate(up ? 1.26 : attack ? 1.94 : -0.22);
-        P('#95aaba', 'M-6 0L-5 -102 0 -130 6 -103 6 0Z', ink, 2);
-        L('#fff2c6', 3, 'M-4 -1L0 -124');
-        B(-18, -10, 36, 6, gold);
-        t.restore();
-        for (let d of [-1, 1]) {
-          t.save();
-          t.scale(d, 1);
-          P(steel, 'M26 109L41 97 54 100 73 125 71 140 42 129Z', gold, 2);
-          L('#98b5b6', 2, 'M36 115L66 130');
-          t.restore();
-        }
-        P('#5a1921', 'M32 153L68 142 102 153 94 210 68 243 41 211Z', ink, 6);
-        P(steel, 'M34 156L68 144 99 155 91 206 68 239 42 206Z', gold, 3);
-        P('#561c22', 'M44 162L68 154 91 161 84 204 68 226 50 204Z', gold, 1.4);
-        P(gold, 'M68 161L75 183 87 189 73 192 68 218 63 193 50 188 63 184Z');
-      }
-      P(
-        G(-34, 72, 30, 93, '#946d4f', '#f4e4ba', '#cdad78', '#694740'),
-        'M-23 95Q-43 45 0 42Q40 44 25 86L27 97 17 102 14 122 1 127 -14 121 -18 102Z',
-        ink,
-        3,
-      );
-      for (let d of [-1, 1]) {
-        t.save();
-        t.scale(d, 1);
-        P(ink, 'M4 82L22 74 24 83 16 94 7 92Z');
-        E(13, 86, 17, 17, R(13, 86, 17, '#ff4322bf'));
-        E(13, 86, 4, 2, '#ffce5b');
-        L('#f5e1be', 3, 'M4 77L23 71M21 98L12 97');
-        t.restore();
-      }
-      P(ink, 'M0 89L6 104 -6 104Z');
-      L(ink, 2, 'M-15 110Q0 117 15 110');
-      for (let i = -12; i <= 12; i += 5) L(ink, 1.6, 'M' + i + ' 108v10');
-      L('#513d26', 1.8, 'M4 44L-2 53 5 62 0 76');
-      grain(t, random(5), 25);
-      return c;
-    }
+
     function propArt(type) {
       let c = sheet(type === 'table' ? 570 : type === 'gate' ? 260 : 320, 320),
         t = c.getContext('2d');
@@ -2906,194 +2648,6 @@
       return c;
     }
 
-    function billboard(a, img, height, base = 0, glow = false) {
-      let v = project(a, base + height);
-      if (v.z < 0.1 || v.z > 18) return;
-      let h = v.k * height,
-        w = (h * img.width) / img.height,
-        x = v.x - w / 2,
-        y = v.y;
-      if (x + w < 0 || x >= W) return;
-      g.save();
-      g.beginPath();
-      let start = -1;
-      for (let j = Math.max(0, Math.floor(x)); j <= Math.min(W, Math.ceil(x + w)); j++) {
-        if (j < W && j < x + w && zbuf[j] > v.z - 0.015) {
-          if (start < 0) start = j;
-        } else if (start >= 0) {
-          g.rect(start, 0, j - start, H);
-          start = -1;
-        }
-      }
-      g.clip();
-      if (glow) halo(v.x, v.y + h * 0.5, h * 0.7, '#ffd34c85');
-      g.globalAlpha = clamp(1.2 - v.z * 0.068, 0.2, 1);
-      g.fillStyle = '#05071080';
-      g.beginPath();
-      g.ellipse(v.x, horizon + 0.65 * v.k, w * 0.47, h * 0.039, 0, 0, TAU);
-      g.fill();
-      g.drawImage(img, x, y, w, h);
-      g.restore();
-    }
-    function sprites(d) {
-      let list = [
-        ...(d.stuck || []),
-        ...S.bolts.filter((a) => a.type === 'arrow'),
-        d.exit,
-        ...(d.npcs || []),
-        ...d.lights,
-        ...d.props,
-        ...d.items,
-        ...d.enemies,
-      ];
-      list.sort((a, b) => project(b).z - project(a).z);
-      for (let a of list) {
-        if (a.type === 'arrow') {
-          billboard(a, art('arrow'), 0.25, (a.h ?? 0.65) - 0.125);
-          continue;
-        }
-        if (a.type === 'npc') {
-          billboard(a, art('npc' + a.look + '-' + d.npcs.indexOf(a)), 1.035 + 0.002 * sin(S.time * 2 + a.x));
-          continue;
-        }
-        if (a.type === 'gate') {
-          billboard(a, art('gate'), 1.24);
-          continue;
-        }
-        if (a.type === 'table') {
-          billboard(a, art('table'), 0.66);
-          continue;
-        }
-        if (a.type === 'skeleton') {
-          let f =
-            a.state === 'dead'
-              ? 'dead'
-              : ['patrol', 'chase'].includes(a.state)
-                ? 'walk' + (1 + (((S.time * 5) | 0) % 2))
-                : ['recover', 'notice'].includes(a.state)
-                  ? 'idle'
-                  : a.state;
-          let img = art('sk-' + f);
-          if ((f === 'hit' && a.timer > 0.12) || a.slow > 0) {
-            let b = sheet(img.width, img.height),
-              t = b.getContext('2d');
-            t.drawImage(img, 0, 0);
-            t.globalCompositeOperation = 'source-atop';
-            t.fillStyle = a.slow > 0 ? '#64cdffc4' : 'white';
-            t.fillRect(0, 0, b.width, b.height);
-            img = b;
-          }
-          let collapse = f === 'dead' ? clamp(a.timer * 2, 0, 1) : 0;
-          billboard(a, collapse > 0.3 ? art('sk-hit') : img, collapse > 0.3 ? 0.98 * collapse : 0.98);
-          continue;
-        }
-        if (a.phase != null) {
-          torch(a);
-          continue;
-        }
-        if (a.broken && a.type !== 'tomb') continue;
-        let prop = d.props.includes(a);
-        billboard(
-          a,
-          art(a.broken ? 'opened' : a.type === 'gear' ? a.item.id : a.type),
-          prop ? 0.68 : 0.29,
-          prop ? 0 : 0.1 + 0.035 * sin(S.time * 3 + a.x),
-          !prop,
-        );
-      }
-    }
-
-    function hands() {
-      if (S.location === 'inn') return;
-      let p = S.player,
-        id = p.swing?.id || slot(),
-        s = p.moving ? sin(p.stride) : 0;
-      if (!id) return;
-      let a = p.swing ? 1 - p.swing.left / p.swing.wind : 0,
-        k = WEAPONS[id] ? clamp(p.cd / WEAPONS[id].delay, 0, 1) : 0;
-      let { P, L, B, E, G, R } = brushes(g),
-        gold = '#f3c375',
-        bronze = G(-28, 0, 32, 1, '#6a331c', '#f6d995', '#81461e', '#ffd48a', '#784222'),
-        steel = G(-10, 0, 11, 0, '#2e4552', '#8cabb1', '#f5eace', '#415565', '#152833', '#7c9a9e'),
-        ink = '#141018';
-      if (id === 'mace') {
-        g.save();
-        g.translate(W * (p.guard ? 0.44 : 0.15), H - (p.guard ? 75 : 0));
-        g.rotate(0.15);
-        for (let [n, color] of [
-          [85, ink],
-          [82, bronze],
-          [76, '#181619'],
-          [72, '#703220'],
-          [29, bronze],
-          [23, '#566076'],
-        ])
-          E(0, 0, n, n, color);
-        for (let i = 0; i < 16; i++) {
-          g.rotate(PI / 8);
-          E(0, 68, 2, 2, gold);
-          P(bronze, 'M-3 31L0 62 3 31Z');
-        }
-        g.restore();
-      }
-      g.save();
-      g.translate(W * 0.776 + s * 4 - a * 5 - k * k * 115, H - 44 + Math.abs(s) * 3 - a * 17 + k * 11);
-      g.rotate(-0.27 + a * 0.99 - k * k * 1.1);
-      if (id === 'bow') {
-        g.translate(-45, 0);
-        g.rotate(0.15);
-        L('#5a3018', 9, 'M-2 52Q-85 -43 -8 -136');
-        L(bronze, 5, 'M-2 52Q-85 -43 -8 -136');
-        L('#eeddbe', 1, 'M-2 52L' + a * 42 + ' -16 -8 -136');
-        if (p.arrows) g.drawImage(art('arrow'), -94 + a * 23, -76, 100, 100);
-      } else if (WEAPONS[id]) {
-        if (id === 'dagger') g.scale(0.86, 0.74);
-        B(-5, -5, 10, 61, ink);
-        if (id === 'mace') {
-          B(-5, -85, 10, 129, ink);
-          B(-3, -85, 6, 129, bronze);
-          for (let i = 0; i < 5; i++) {
-            g.save();
-            g.translate(-16 + i * 8, 0);
-            P(steel, 'M-5 -81L-5 -100 0 -109 5 -95 3 -74 0 -67Z', ink, 1);
-            g.restore();
-          }
-          B(-10, -65, 20, 5, bronze);
-          B(-6, -105, 12, 6, gold);
-        } else {
-          P(steel, 'M-11 -7L-8 -110 0 -138 8 -109 11 -7Z', ink);
-          P('#ddeff0', 'M-10 -8L-8 -107 0 -137 -5 -104 -7 -12Z');
-          L('#678795', 1, 'M0 -116V-12');
-          L('#fcedce', 1, 'M8 -103L10 -12');
-          for (let i = 0; i < 9; i++) L('#ffdeaeac', 0.7, 'M-7 ' + (-16 - i * 9) + 'l6 -4');
-          P(
-            bronze,
-            'M-36 4L-30 -9 -12 -10 -10 -25 0 -14 10 -25 12 -10 30 -9 36 4 25 -2 9 -3 0 7 -9 -3 -25 -2Z',
-            ink,
-          );
-          P('#a6261a', 'M0 -17L7 -7 0 2 -7 -7Z', gold, 1.4);
-          E(-1, -10, 2, 2, '#ffb364');
-          L(gold, 0.8, 'M0 -67L2 -52 0 -29 -2 -52Z');
-        }
-        P('#271919', 'M-12 8L10 6 22 17 20 33 49 67 -8 75 -13 38Z', ink, 2);
-        for (let j = 0; j < 4; j++) {
-          g.save();
-          g.translate(-11 + j, 9 + j * 7);
-          P(G(0, 0, 18, 0, '#372329', '#976341', '#382024'), 'M0 0L21 -2 24 6 6 8 0 6Z', ink);
-          g.restore();
-        }
-        P(steel, 'M-8 43L20 30 53 73 -4 76Z', gold, 2);
-      } else {
-        if (['fire', 'ice', 'light', 'rage'].includes(id))
-          halo(0, -29, 46, id === 'ice' ? '#38b9fdac' : '#ff6303ca');
-        P('#55372a', 'M-10 63L-24 13 -25 -7 -16 -4 -6 15 9 10 18 -16 25 -16 26 9 15 28 37 63Z', ink, 2);
-        L(bronze, 5, 'M-15 35L18 24');
-        g.drawImage(art(id), -31, -57 + sin(S.time * 6) * 3, 60, 60);
-      }
-      g.restore();
-    }
-
-    // ===== ЭФФЕКТЫ =====
     const fx = { hitstop: 0, shake: 0, particles: 0, sounds: [] };
 
     let audio,
@@ -3159,12 +2713,7 @@
         let id = e.type;
         if (id === 'talk') {
           talk(e.a);
-          let portrait = sheet(200, 200),
-            face = art('npc' + e.a.look + '-' + world().npcs.indexOf(e.a));
-          portrait.getContext('2d').drawImage(face, 103, 0, 244, 244, 0, 0, 200, 200);
-          portrait.style.cssText =
-            'width:106px;display:block;margin:0 auto 15px;border-radius:50%;border:1px solid #cba16b;background:radial-gradient(#977353,#191921)';
-          $('panel').prepend(portrait);
+
           continue;
         }
         if (id === 'transition') {
@@ -3212,27 +2761,7 @@
       events = [];
       fx.particles = bits.length;
     }
-    function effects() {
-      for (let a of lamps) {
-        let v = project(a, a.h);
-        if (v.z < 0.1 || v.x < 0 || v.x >= W || zbuf[v.x | 0] < v.z - 0.1) continue;
-        if (a.type === 'ice') {
-          halo(v.x, v.y, v.k * 0.59, '#5acaffd0');
-          g.drawImage(art('ice'), v.x - v.k * 0.12, v.y - v.k * 0.12, v.k * 0.24, v.k * 0.24);
-          continue;
-        }
-        halo(v.x, v.y, v.k * 0.64, '#ff5707cd');
-        halo(v.x, v.y, v.k * 0.3, '#ffba19dc');
-        let w = v.k * (a.life ? 0.6 : 0.19);
-        g.drawImage(art('fire'), v.x - w / 2, v.y - w / 2, w, w);
-      }
-      for (let a of bits) {
-        let v = project(a, a.h);
-        if (v.z < 0.12 || zbuf[v.x | 0] < v.z - 0.1) continue;
-        g.fillStyle = a.color;
-        g.fillRect(v.x | 0, v.y | 0, Math.ceil(v.k * 0.012), Math.ceil(v.k * 0.009));
-      }
-    }
+
     function decay() {
       for (let a of S.bolts)
         if (a.type !== 'arrow')
@@ -3340,12 +2869,12 @@
           P(gold, 'M23 -5L29 -10 35 -5 29 -1Z');
           B(10, 57, 38, 2, gold);
         }
-        if (id) ui.drawImage(art(id), 5, 4, 48, 48);
+        if (id) ui.drawImage(iconArt(id), 5, 4, 48, 48);
         else if (i === 5 && !p.mana) {
           ui.save();
           ui.globalAlpha = 0.25;
           ui.filter = 'grayscale(100%)';
-          ui.drawImage(art('fire'), 10, 9, 38, 38);
+          ui.drawImage(iconArt('fire'), 10, 9, 38, 38);
           ui.restore();
         } else P('#80796a82', 'M29 24l4 5 -4 5 -4 -5Z');
         text(i + 1, 29, 69, 12, active ? gold : ivory, 'center', 'Arial');
@@ -3359,7 +2888,7 @@
       ]) {
         let u = w - 221 + (i % 2) * 104,
           v = h - 90 + Math.floor(i / 2) * 39;
-        ui.drawImage(art(id), u, v, 32, 32);
+        ui.drawImage(iconArt(id), u, v, 32, 32);
         text(n, u + 40, v + 17, 18, ivory, 'left');
       }
       if (p.fury > 0) text('Берсерк · ' + Math.ceil(p.fury) + ' с', x, h - 180, 16);
@@ -3499,7 +3028,7 @@
       if (S.until > S.time) text(S.note, x, h - 156, 17);
       if (debug)
         text(
-          fps + ' FPS   ' + p.x.toFixed(2) + ' / ' + p.y.toFixed(2),
+          fps + ' FPS · ' + renderer.info.render.calls + ' выз.   ' + p.x.toFixed(2) + ' / ' + p.y.toFixed(2),
           w - 22,
           32,
           14,
@@ -3519,14 +3048,11 @@
       $('veil').hidden = false;
       if (['new', 'start'].includes(type)) {
         ui.clearRect(0, 0, hud.width, hud.height);
-        scene();
+        drawWorld();
       }
       $('panel').innerHTML = '<small>УГОЛЬНЫЙ КРАЙ  ·  ' + S.seed + '</small><h2>' + title + '</h2>' + body;
     }
     function closeDialog() {
-      if (overlay === 'new') {
-        for (let id of Object.keys(cache)) if (id.startsWith('npc')) delete cache[id];
-      }
       paused = false;
       hudKey = '';
       overlay = '';
@@ -3746,7 +3272,7 @@
         b.title = CLASSES[id].hp + ' здоровья · ' + (i + 1);
         b.onclick = () => chooseClass(i);
         let c = sheet(180);
-        c.getContext('2d').drawImage(art(icon), 0, 0, 180, 180);
+        c.getContext('2d').drawImage(iconArt(icon), 0, 0, 180, 180);
         b.prepend(c);
         $('classes').append(b);
       });
@@ -3776,14 +3302,14 @@
         '<div class="columns"><div class="doll"><canvas id="figure" width="82" height="88"></canvas></div><div id="bag"></div></div><p class="note">Нажмите на броню, чтобы надеть или снять. Перетащите предмет на пояс или поменяйте слоты местами. Учитывается лучшее оружие каждого вида.</p><div class="bar" id="belt"></div><button onclick="closeDialog()">Вернуться</button>',
       );
       let fig = $('figure').getContext('2d');
-      fig.drawImage(art('chest'), 0, 2, 82, 82);
+      fig.drawImage(iconArt('chest'), 0, 2, 82, 82);
       function button(el, s, fn, data) {
         let b = document.createElement('button');
         b.textContent = s;
         const id = data || Object.keys(ITEMS).find((key) => s.toLowerCase().includes(ITEMS[key].toLowerCase()));
         if (id && id !== 'null') {
           let icon = sheet(84);
-          icon.getContext('2d').drawImage(art(id), 0, 0, 84, 84);
+          icon.getContext('2d').drawImage(iconArt(id), 0, 0, 84, 84);
           icon.style.cssText = 'height:28px;width:28px;vertical-align:middle;margin-right:6px;pointer-events:none';
           b.prepend(icon);
         }
@@ -3917,14 +3443,14 @@
           ' · ' +
           S.dungeon.seed +
           '</p>' +
-          '<button onclick="closeDialog()">Продолжить</button><button onclick="this.textContent=save()?&quot;Сохранено&quot;:&quot;Ошибка записи&quot;">Сохранить</button><button onclick="load()">Загрузить</button><button onclick="newGame()">Новая игра</button><p>WASD — движение · мышь или стрелки — обзор<br>Home — выровнять взгляд<br>E — действие · ЛКМ / ПКМ — предмет<br>1–6 — пояс · I — вещи · Tab — карта<br>C — красться · Q — лечение · M — звук</p><label>Громкость<input type=range min=0 max=1 step=.01 value="' +
+          '<button onclick="closeDialog()">Продолжить</button><button onclick="this.textContent=save()?&quot;Сохранено&quot;:&quot;Ошибка записи&quot;">Сохранить</button><button onclick="load()">Загрузить</button><button onclick="newGame()">Новая игра</button><p>WASD — движение · мышь или стрелки — обзор<br>Shift — спринт · Space — прыжок<br>Home — выровнять взгляд<br>E — действие · ЛКМ / ПКМ — предмет<br>1–6 — пояс · I — вещи · Tab — карта<br>C — красться · Q — лечение · M — звук</p><label>Громкость<input type=range min=0 max=1 step=.01 value="' +
           volume +
           '" oninput="volume=+this.value"></label>',
       );
     }
     function input(k, down) {
       if (!down) {
-        if (k === 'KeyE' || k === 'KeyQ') return;
+        if (k === 'KeyE' || k === 'KeyQ' || k === 'Space') return;
         if (keys[k] !== 'tap') keys[k] = false;
         else if (keys[k] === 'tap') keys[k] = 'once';
         return;
@@ -3975,7 +3501,7 @@
     }
     onkeydown = (e) => {
       unlock();
-      if (e.code === 'F3' || e.code === 'Tab') e.preventDefault();
+      if ((!overlay && e.code === 'Space') || e.code === 'F3' || e.code === 'Tab') e.preventDefault();
       if (!e.repeat) input(e.code, true);
     };
     onkeyup = (e) => input(e.code, false);
@@ -4007,7 +3533,7 @@
     };
     function paint() {
       flush();
-      scene();
+      drawWorld();
       if (!['new', 'start'].includes(overlay)) drawHUD();
     }
     function loop(now) {
@@ -4033,7 +3559,7 @@
     }
     // ===== СОХРАНЕНИЕ =====
 
-    const saveId = 'ember.fps.v1';
+    const saveId = 'ember.3d.v1';
     function read() {
       try {
         let a = JSON.parse(localStorage.getItem(saveId));
@@ -4082,6 +3608,17 @@
 
     // ===== ТЕСТОВЫЙ ХУК =====
     window.__dbg = {
+      fps: () => fps,
+      info: () => ({
+        ...renderer.info.render,
+        fog: levelScene.fog.isFogExp2,
+        nearest: [...materials.values()].every(
+          (m) =>
+            !m.map ||
+            (m.map.minFilter === T.NearestFilter && m.map.magFilter === T.NearestFilter && !m.map.generateMipmaps),
+        ),
+        revision: T.REVISION,
+      }),
       save,
       load,
       get state() {
