@@ -606,8 +606,8 @@
         pick('н р т л д с йн ль')
       );
     }
-    function flood(d, blocked = []) {
-      let q = [index(d.start)],
+    function flood(d, blocked = [], from = index(d.start)) {
+      let q = [from],
         seen = new Set(q),
         ban = new Set(blocked);
       for (let i of q)
@@ -619,11 +619,21 @@
       return seen;
     }
     function valid(d) {
+      if (!d.upper) return false;
       let blocked = d.props.filter((a) => !a.broken).map(index),
         locks = d.doors.filter((a) => a.locked).map(index),
         goal = index(d.items.find((a) => a.type === 'relic')),
-        key = index(d.items.find((a) => a.type === 'key'));
-      let free = flood(d, blocked.concat(locks));
+        key = index((d.upper || d).items.find((a) => a.type === 'key'));
+      let free = flood(d, blocked.concat(locks)),
+        u = d.upper;
+      // Второй ярус: ключ наверху, лестница должна начинаться в свободной части нижнего яруса,
+      // а весь верхний ярус — быть связным и достижимым с лестницы.
+      if (u) {
+        let up = flood(u, u.props.filter((a) => !a.broken).map(index), d.stairs[0]);
+        key = index(u.items.find((a) => a.type === 'key'));
+        if (!free.has(d.stairs[0]) || !up.has(key) || flood(u, [], d.stairs[0]).size !== u.tiles.filter(Boolean).length) return false;
+        free.add(key);
+      }
       return (
         free.has(key) &&
         !free.has(goal) &&
@@ -672,7 +682,7 @@
           : 'Проходы узкие. Отходи за угол и встречай их по одному.',
         'В склепе я насчитал ' + d.enemies.length + ' скелетов. Смотри, как они поднимают клинок.',
         'Ищи тайник ' + (d.rooms[9].x < d.start.x - 5 ? 'на западе' : 'к северу от входа') + '.',
-        'Ключ спрятан ' + (d.items[0].x > d.start.x + 6 ? 'в восточном крыле' : 'на юге склепа') + '.',
+        'Ключ лежит на верхнем ярусе. Ищи лестницу ' + (d.stair?.dy < 0 ? 'на северо-востоке' : 'на юго-западе') + '.',
         'Обе двери отпираются одним ключом.',
       ];
       for (let [i, [x, y]] of [
@@ -867,6 +877,96 @@
         exit: { x: 12.5, y: 14.95, type: 'gate', to: 'world' },
       };
     }
+    // Верхний ярус: лестница-пандус из зала нижнего яруса (4 клетки), площадка и три зала с коридорами.
+    // На верхнем ярусе лежит ключ, стоят столы с предметами и сундук, бродят скелеты.
+    function upper(d, r, ri, pick, room, dir, level) {
+      let tiles = Array(N * N).fill(0),
+        u = {
+          seed: d.seed + 50,
+          base: WALL,
+          top: true,
+          kind: 'crypt',
+          palette: d.palette,
+          wet: false,
+          tiles,
+          doors: [],
+          items: [],
+          lights: [],
+          props: [],
+          enemies: [],
+          pillars: [],
+          seen: {},
+          visited: {},
+          title: d.title + ' · верхний ярус',
+        },
+        x = room.x,
+        y0 = room.y - dir * (room.h + 1),
+        len = 4;
+      d.stair = { x, y: y0 + (dir > 0 ? 1 : 0), dx: 0, dy: -dir, len };
+      d.stairs = u.stairs = [];
+      for (let k = 0; k < len; k++) {
+        let i = cell(x, y0 - dir * k);
+        d.tiles[i] = u.tiles[i] = 1;
+        d.stairs.push(i);
+      }
+      let land = { x, y: y0 - dir * len },
+        mid = { x, y: land.y - dir * 3 },
+        list = [mid, { x: x - 8, y: mid.y }, { x: x + 8, y: mid.y }].filter((a) => a.x > 4 && a.x < N - 5 && a.y > 4 && a.y < N - 5);
+      if (list.length < 3) return (d.upper = null);
+      let carve = (a, b, v) => {
+        let p = { ...a };
+        while (p.x !== b.x || p.y !== b.y) {
+          if (p.y !== b.y) p.y += Math.sign(b.y - p.y);
+          else p.x += Math.sign(b.x - p.x);
+          if (!tiles[cell(p.x, p.y)]) tiles[cell(p.x, p.y)] = v;
+        }
+      };
+      list.forEach((a, n) => {
+        a.w = n ? ri(2, 3) : 3;
+        a.h = n ? 2 : 3;
+        for (let i = -a.w; i <= a.w; i++) for (let j = -a.h; j <= a.h; j++) tiles[cell(a.x + i, a.y + j)] = n + 2;
+      });
+      tiles[cell(land.x, land.y)] ||= 1;
+      carve(land, mid, 1);
+      carve(mid, list[1], 1);
+      carve(mid, list[2], 1);
+      for (let [a, b] of [
+        [-1, -1],
+        [2, -1],
+        [-1, 2],
+        [2, 2],
+      ])
+        u.pillars.push({ x: mid.x + a, y: mid.y + b });
+      let at = (a, dx, dy) => ({ x: a.x + dx + 0.5, y: a.y + dy + 0.5 });
+      // Ключ и награды; столы с предметами; сундук; гарнизон
+      u.items.push({ ...at(list[1], 0, 0), type: 'key' });
+      for (let [a, dx, dy, item] of [
+        [mid, -2, -dir * 2, 'tonic'],
+        [mid, 2, -dir * 2, 'gold'],
+        [list[2], 1, 0, 'arrows'],
+      ]) {
+        let t = at(a, dx, dy);
+        u.props.push({ ...t, type: 'table' });
+        u.items.push({ ...t, type: item, lift: 0.56 });
+      }
+      u.props.push({ ...at(list[2], -2, 1), type: 'chest', r: 0.3, roll: r(), loot: pick(['gold', 'tonic', 'arrows']), broken: false });
+      for (let a of list.slice(1))
+        for (let j = ri(1, 2); j > 0; j--) {
+          let e = at(a, ri(-1, 1), pick([-1, 1]));
+          if (!u.items.concat(u.props).some((o) => dist(o, e) < 0.6)) u.enemies.push(skeleton(e, at(a, 0, 0), level));
+        }
+      for (let i = 0; i < tiles.length; i++)
+        if (tiles[i] && !d.stairs.includes(i)) {
+          let edges = dirs.filter((k) => !tiles[i + k]);
+          if (edges.length && r() < 0.12) {
+            let k = pick(edges),
+              p = center(i);
+            u.lights.push({ x: p.x + (k === 1 ? 0.43 : k === -1 ? -0.43 : 0), y: p.y + (k === N ? 0.43 : k === -N ? -0.43 : 0), phase: r() * 6 });
+          }
+        }
+      u.start = center(cell(land.x, land.y));
+      d.upper = u;
+    }
     function generate(seed, level = 0) {
       for (let retry = 0; retry < 60; retry++) {
         const r = random(seed + retry * 14471),
@@ -992,7 +1092,7 @@
         d.start = center(index(rooms[0]));
         let keyRoom = pick([2, 6]);
         for (let [i, type] of [
-          [keyRoom, 'key'],
+          [keyRoom, 'tonic'],
           [8, 'relic'],
           [9, 'cache'],
           [4, 'tonic'],
@@ -1062,6 +1162,7 @@
             d.enemies.push(skeleton(a, center(index(rooms[i])), level));
           }
         for (let a of d.props) if (a.type === 'tomb') a.ambush = r() < 0.38;
+        upper(d, r, ri, pick, rooms[keyRoom === 2 ? 6 : 2], keyRoom === 2 ? -1 : 1, level);
 
         if (!valid(d)) continue;
         let relic = items.find((a) => a.type === 'relic');
@@ -1859,6 +1960,15 @@
       }
       p.vz -= 14 * DT;
       p.z += p.vz * DT;
+      if (S.location === 'crypt' && S.dungeon.stairs?.includes(index(p))) {
+        let up = p.z > WALL / 2 ? 1 : 0;
+        if (up !== S.floor) {
+          S.floor = up;
+          S.bolts = [];
+          explore();
+          note(world().title);
+        }
+      }
       let floor = ground(p.x, p.y);
       if (p.z <= floor || (p.grounded && p.vz <= 0 && p.z - floor < 0.3)) {
         if (!p.grounded && p.vz < -3) event('step');
@@ -2722,17 +2832,15 @@
           y = Math.floor(i / N),
           top = ceilAt(d, i),
           r = random(i * 31 + d.seed);
-        if (!hole(i) || d.upper) {
-          if (!hole(i)) b.add(floor, place(plane(1), x + 0.5, base, y + 0.5, 0, -PI / 2));
-        }
-        if (!(hole(i) && !d.upper)) b.add(ceil, place(plane(1), x + 0.5, top, y + 0.5, 0, PI / 2));
+        if (!hole(i)) b.add(floor, place(plane(1), x + 0.5, base, y + 0.5, 0, -PI / 2));
+        if (!(hole(i) && !d.top)) b.add(ceil, place(plane(1), x + 0.5, top, y + 0.5, 0, PI / 2));
         for (let k of dirs) {
           let j = i + k,
             nx = k === 1 ? 1 : k === -1 ? -1 : 0,
             ny = k === N ? 1 : k === -N ? -1 : 0,
             ry = Math.atan2(-nx, -ny);
           if (!tiles[j]) {
-            let h = top - base + (hole(i) && !d.upper ? WALL : 0),
+            let h = hole(i) && !d.top ? WALL : top - base,
               mat = walls[inn ? (x * 7 + y * 3) % 3 : 0];
             b.add(mat, place(plane(h), x + 0.5 + nx * 0.5, base + h / 2, y + 0.5 + ny * 0.5, ry, 0, 0, [1, inn ? 1 : h]));
             // Ниша с черепом в стене склепа
@@ -2747,6 +2855,15 @@
             let h = top - ceilAt(d, j);
             b.add(walls[0], place(plane(h), x + 0.5 + nx * 0.5, ceilAt(d, j) + h / 2, y + 0.5 + ny * 0.5, ry, 0, 0, [1, h]));
           }
+        }
+      }
+      // Ступени лестницы на верхний ярус (визуально; физика — гладкий пандус groundIn)
+      if (d.stair && !d.top) {
+        let s = d.stair;
+        for (let k = 0; k < 10; k++) {
+          let t0 = k / 10,
+            h = ((k + 1) / 10) * WALL;
+          b.add(stone, place(BOX, s.x + 0.5, h / 2, s.y + s.dy * (t0 + 0.05) * s.len, 0, 0, 0, null, [1, h, s.len / 10]));
         }
       }
       // Колонны на стыках клеток внутри залов
@@ -3700,15 +3817,16 @@
         let dest =
           S.location === 'world'
             ? world().portals.find((a) => a.to === (S.quest === 1 ? 'crypt' : 'inn'))
-            : S.quest >= 2
+            : S.quest >= 2 && !S.floor
               ? world().exit
-              : world().items.find((a) => a.type === (p.hasKey ? 'relic' : 'key'));
+              : world().items.find((a) => a.type === (S.quest >= 2 ? '-' : p.hasKey ? 'relic' : 'key')) ||
+                (S.dungeon.stair && { x: S.dungeon.stair.x + 0.5, y: S.dungeon.stair.y + S.dungeon.stair.dy * 2, stair: true });
         if (dest) {
           let a = wrap(angle(p, dest) - p.yaw),
             u = clamp(a * 95, -154, 154);
           text(
             (a < -1.6 ? '‹ ' : '') +
-              (S.location === 'world' ? (dest.to === 'crypt' ? 'Склеп' : 'Трактир') : S.quest >= 2 ? 'Выход' : p.hasKey ? 'Реликвия' : 'Ключ') +
+              (S.location === 'world' ? (dest.to === 'crypt' ? 'Склеп' : 'Трактир') : dest.stair ? 'Лестница' : S.quest >= 2 ? 'Выход' : p.hasKey ? 'Реликвия' : 'Ключ') +
               (a > 1.6 ? ' ›' : ''),
             x + u,
             72,
