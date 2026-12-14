@@ -3310,7 +3310,7 @@
       bitGeo = new THREE.BufferGeometry();
     bitGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(MAXBITS * 3), 3));
     bitGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(MAXBITS * 3), 3));
-    const bitPoints = new THREE.Points(bitGeo, new THREE.PointsMaterial({ size: 0.05, vertexColors: true }));
+    const bitPoints = new THREE.Points(bitGeo, new THREE.PointsMaterial({ size: 0.022, vertexColors: true }));
     bitPoints.frustumCulled = false;
     stage.add(bitPoints);
     const C = new THREE.Color();
@@ -4640,7 +4640,7 @@
           triangles: renderer.info.render.triangles,
           geometries: renderer.info.memory.geometries,
           textures: renderer.info.memory.textures,
-          fog: stage.fog?.constructor.name,
+          fogExp2: !!stage.fog?.isFogExp2,
           fogDensity: stage.fog?.density,
           nearest: [...new Set(Object.values(texCache).concat(lastTextures()).map((t) => t.magFilter === THREE.NearestFilter && t.minFilter === THREE.NearestFilter))],
         };
