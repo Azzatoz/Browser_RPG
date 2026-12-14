@@ -854,7 +854,7 @@
         seen: {},
         visited: {},
         palette: 2,
-        exit: { x: 20.55, y: 13.5, type: 'gate' },
+        exit: { x: 20.994, y: 13.5, type: 'gate' },
       };
     }
 
@@ -977,6 +977,8 @@
         spokes.splice(ri(0, 3), 1);
         if (r() < 0.5) spokes.splice(ri(0, 2), 1);
         for (let i of spokes) link(i, 4);
+        // Обоим косякам нужна опора. Не ставим дверь на изгибе или развилке.
+        if (doors.some((a) => doorPose(a, d).bend)) continue;
         d.exit = { x: rooms[0].x - 2.95, y: rooms[0].y + 0.5, type: 'gate' };
         d.start = center(index(rooms[0]));
         let keyRoom = pick([2, 6]);
@@ -1054,7 +1056,7 @@
         d.items[0].name = depth ? 'Лунный ключ' : 'Золотой ключ';
         d.keyHome = { ...d.items[0] };
         d.goalHome = { ...d.items[1] };
-        if (!validFloor(d)) continue;
+        if (!validFloor(d) || (!depth && !stairLanding(d))) continue;
         let relic = items.find((a) => a.type === 'relic');
         relic.name = pick(QUESTS.relic.names) + ' ' + nameOf(r) + 'а';
         relic.desc = pick(QUESTS.relic.descriptions);
@@ -1069,12 +1071,55 @@
         !!d.below && d.gates?.[0]?.to === 'down' && d.below.exit.to === 'up' && validFloor(d) && validFloor(d.below)
       );
     }
+    function stairLanding(d) {
+      // Идём от прежней цели внутри усыпальницы, не пересекая стены и контейнеры.
+      const room = d.rooms[8],
+        start = index(room),
+        queue = [start],
+        seen = new Set(queue),
+        occupied = new Set(d.props.filter((a) => !a.broken).map(index));
+      let best,
+        score = -Infinity;
+      for (const i of queue) {
+        for (const k of dirs) {
+          const j = i + k;
+          if (d.tiles[j]) {
+            if (!seen.has(j) && !occupied.has(j) && d.tiles[j] === 10) {
+              seen.add(j);
+              queue.push(j);
+            }
+            continue;
+          }
+          let c = center(i),
+            w = center(j),
+            nx = c.x - w.x,
+            ny = c.y - w.y;
+          const side = Math.abs(k) === 1 ? N : 1;
+          // Предпочитаем непрерывную внешнюю стену. Оставляем свободный подход к ступеням.
+          const outer = Math.abs(w.x - room.x - 0.5) > room.w || Math.abs(w.y - room.y - 0.5) > room.h;
+          const weight =
+            (outer ? 40 : 0) +
+            (!d.tiles[j + side] && !d.tiles[j - side] ? 12 : 0) +
+            (k === 1 ? 10 : 0) +
+            (k === N ? 6 : 0) +
+            (d.tiles[i - k] && !occupied.has(i - k) ? 18 : 0) -
+            Math.abs(c.x - room.x - 0.5) -
+            Math.abs(c.y - room.y - 0.5);
+          if (weight <= score) continue;
+          score = weight;
+          best = { x: c.x - 0.493 * nx, y: c.y - 0.493 * ny, type: 'gate', to: 'down', rot: Math.atan2(nx, ny) };
+        }
+      }
+      return best;
+    }
     function generate(seed, level = 0) {
       const d = generateFloor(seed, level, 0),
         lower = generateFloor((seed ^ 0x537a134d) >>> 0, level, 1);
-      const i = d.items.findIndex((o) => o.type === 'relic'),
-        gate = d.items.splice(i, 1)[0];
-      d.gates = [{ x: gate.x, y: gate.y, type: 'gate', to: 'down', rot: PI / 2 }];
+      d.items.splice(
+        d.items.findIndex((o) => o.type === 'relic'),
+        1,
+      );
+      d.gates = [stairLanding(d)];
       Object.assign(lower.exit, { to: 'up', rot: PI / 2 });
       d.below = lower;
       d.quest = lower.quest;
@@ -1132,8 +1177,13 @@
           h,
           door ? 0.17 : item ? (a.base ? 0.22 : 0.39) : npc ? 0.39 : 0.66,
         );
-        probe.rotation.y = door ? (a.rot ?? (a.open != null && !d.tiles[index(a) + 1] ? 0 : PI / 2)) : 0;
-        probe.position.set(a.x, (door ? ground(d, a.x, a.y) : floorAt(a.x, a.y)) + (a.base || 0) + h / 2, a.y);
+        const placement = door ? doorPose(a, d) : a;
+        probe.rotation.y = door ? placement.rot : 0;
+        probe.position.set(
+          placement.x,
+          (door ? ground(d, placement.x, placement.y) : floorAt(a.x, a.y)) + (a.base || 0) + h / 2,
+          placement.y,
+        );
         probe.updateMatrixWorld();
         const hit = gaze.intersectObject(probe, false)[0];
         if (!hit || hit.distance >= nearest) continue;
@@ -1344,7 +1394,7 @@
         start = { x: door.x + sin(door.rot) * 1.25, y: door.y + cos(door.rot) * 1.25, yaw: PI / 2 - door.rot };
       } else if (a.to === 'up') {
         const g = d.gates[0];
-        start = { x: g.x + 0.25, y: g.y, yaw: 0 };
+        start = { x: g.x + 0.49 * sin(g.rot), y: g.y + 0.49 * cos(g.rot), yaw: PI / 2 - g.rot };
       } else if (to === 'crypt') start = { ...d.start, yaw: 0 };
       else start = { x: 19.2, y: 13.5, yaw: PI };
       Object.assign(p, start, { pitch: 0, jump: 0, vy: 0, swing: null, cd: 0, guard: false, moving: false });
@@ -2101,7 +2151,10 @@
       units = new Map(),
       lamps3 = [],
       objects = new Map();
-    let built, ambient, skyLight;
+    let built,
+      ambient,
+      skyLight,
+      lightMounts = [];
     const roof = 1.68;
     function resize() {
       hud.width = innerWidth;
@@ -2125,6 +2178,7 @@
       if (key.startsWith('tile'))
         options.map = mapTexture(texture(+key.slice(4), world().seed + Number(key.slice(4))));
       if (key.startsWith('prop')) options.map = mapTexture(propArt(key.slice(4)));
+      if (key === 'shade') Object.assign(options, { transparent: true, opacity: 0.46, depthWrite: false });
       let m = glowing ? new T.MeshBasicMaterial(options) : new T.MeshLambertMaterial(options);
       materials.set(key, m);
       return m;
@@ -2135,6 +2189,11 @@
       o.position.set(x, y, z);
       parent.add(o);
       return o;
+    }
+    function batch(o, key) {
+      const data = (o.userData.batches ??= new Map());
+      if (!data.has(key)) data.set(key, { position: [], normal: [], color: [], uv: [] });
+      return data.get(key);
     }
     function shape(o, kind, x, y, z, w, h, d, color, key = 'flat', rx = 0, ry = 0, rz = 0) {
       if (!units.has(kind)) {
@@ -2166,9 +2225,7 @@
         n = new T.Matrix3().getNormalMatrix(m),
         v = new T.Vector3(),
         c = new T.Color(color);
-      const data = (o.userData.batches ??= new Map());
-      if (!data.has(key)) data.set(key, { position: [], normal: [], color: [], uv: [] });
-      const b = data.get(key),
+      const b = batch(o, key),
         src = a.attributes;
       for (let i = 0; i < src.position.count; i++) {
         v.fromBufferAttribute(src.position, i).applyMatrix4(m);
@@ -2333,6 +2390,7 @@
         let o = group(root, a.x, ground(d, a.x, a.y), a.y);
         o.rotation.y = a.rot;
         if (a.to === 'crypt') {
+          box(o, 0, 0.664, -0.42, 1.72, 2.01, 0.71, 0x433849);
           for (let j = 0; j < 11; j++)
             shape(
               o,
@@ -2371,14 +2429,18 @@
         }
         box(o, 0, 2.54, -dep / 2 - 0.13, 2.62, 0.82, dep, 0x673b2b);
         box(o, -1.75, 2.88, -1.1, 0.55, 1.74, 0.56, 0x583f3b);
+        box(o, 0, 1.881, -0.073, 0.393, 0.424, 0.129, leather);
         shape(o, 'gem', 0, 1.88, 0.022, 0.34, 0.45, 0.16, 0xffcd6e, '!lit');
       }
     }
     function floorAt(x, y) {
       let d = world(),
         a = d.depth ? d.exit : d.gates?.[0];
-      if (d.rooms && a && Math.abs(y - a.y) < 0.49 && x >= a.x - 0.02 && x < a.x + 0.91)
-        return clamp((a.x + 0.91 - x) * 0.385, 0, 0.35);
+      if (d.rooms && a) {
+        const dz = (x - a.x) * sin(a.rot) + (y - a.y) * cos(a.rot),
+          dx = (x - a.x) * cos(a.rot) - (y - a.y) * sin(a.rot);
+        if (Math.abs(dx) < 0.467 && dz >= -0.055 && dz < 0.91) return clamp((0.91 - dz) * 0.302, 0, 0.273);
+      }
       return ground(d, x, y);
     }
     function interior(d, root) {
@@ -2397,7 +2459,13 @@
               rot = Math.atan2(x - a.x, y - a.y);
             let kind = inn ? [4, 0, 5, 4, 0][i % 5] : 0;
             shape(root, 'face', u, roof / 2, v, 1, roof, 1, 0xffffff, 'tile' + kind, 0, rot);
-            if (!inn && i % 5 === 0) {
+            if (
+              !inn &&
+              i % 5 === 0 &&
+              !gates(d)
+                .concat(d.doors, lightMounts)
+                .some((a) => Math.hypot(u - a.x, v - a.y) < 0.78)
+            ) {
               const trim = (x, y, z, w, h, b, col, form = 'box') =>
                 shape(
                   root,
@@ -2440,13 +2508,221 @@
         if (inn) for (let x = 11; x <= 20; x += 2) box(root, x, 1.55, 14, 0.18, 0.22, 8, 0x3e201b);
       }
     }
-    function gateModel(o, a) {
-      o.rotation.y = a.rot ?? (S.location === 'crypt' ? PI / 2 : -PI / 2);
-      box(o, 0, 0.63, 0, 0.97, 1.26, 0.11, 0xffffff, a.type === 'gate' ? 'propgate' : 'tile3');
-      for (let s of [-1, 1]) box(o, s * 0.495, 0.66, 0, 0.07, 1.32, 0.19, 0x4a3830);
-      box(o, 0, 1.31, 0, 1.12, 0.09, 0.19, 0x987651);
-      if (a.locked) shape(o, 'gem', 0, 0.71, 0, 0.17, 0.27, 0.25, 0xffbf4f, '!gold');
+    // Перенос локальных деталей в общий статический меш без дополнительного вызова на каждый светильник.
+    function attach(root, o, x, y, z, rot) {
+      const c = cos(rot),
+        s = sin(rot);
+      for (const [key, src] of o.userData.batches) {
+        const dst = batch(root, key);
+        for (let i = 0; i < src.position.length; i += 3) {
+          const p = src.position,
+            n = src.normal;
+          dst.position.push(x + c * p[i] + s * p[i + 2], y + p[i + 1], z - s * p[i] + c * p[i + 2]);
+          dst.normal.push(c * n[i] + s * n[i + 2], n[i + 1], -s * n[i] + c * n[i + 2]);
+        }
+        dst.color.push(...src.color);
+        dst.uv.push(...src.uv);
+      }
     }
+    function doorPose(a, d) {
+      if (a.open != null) {
+        const goal = d.rooms[a.locked ? 8 : 9],
+          vx = goal.x + 0.5 - a.x,
+          vy = goal.y + 0.5 - a.y;
+        const rot = Math.abs(vx) > Math.abs(vy) ? (Math.sign(vx) * PI) / 2 : vy > 0 ? 0 : PI;
+        // На старых картах с поворотом сдвигаем арку к границе зала.
+        const side = Math.abs(vx) > Math.abs(vy) ? N : 1;
+        const bend = d.tiles[index(a) + side] || d.tiles[index(a) - side];
+        return { x: a.x + (bend ? 0.44 : 0) * sin(rot), y: a.y + (bend ? 0.44 : 0) * cos(rot), rot, bend: !!bend };
+      }
+      if (a === d.exit && !d.rooms && !d.heights) return { x: Math.ceil(a.x) - 0.006, y: a.y, rot: -PI / 2 };
+      if (a === d.exit && d.rooms) return { x: Math.floor(a.x) + 0.006, y: a.y, rot: PI / 2 };
+      return { x: a.x, y: a.y, rot: a.rot };
+    }
+    function portalFrame(root, d, a) {
+      const { x, y, rot } = doorPose(a, d),
+        o = new T.Group(),
+        pass = a.open != null,
+        out = !!d.heights,
+        timber = !d.rooms && a.to !== 'crypt',
+        jamb = timber ? 0x54311f : 0x736771,
+        edge = timber ? 0x915532 : 0x998472;
+      // Кладка уходит за плоскость стены, а порог заходит под поверхность рельефа.
+      if (!pass) {
+        box(o, 0, 0.622, -0.115, 1.05, 1.29, 0.257, 0x211920);
+        box(o, 0, 1.28, -0.109, 0.77, 0.229, 0.25, 0x281e22);
+      } else {
+        box(o, 0, 1.493, 0, 1.04, 0.39, 0.255, 0x534858);
+        for (let s of [-1, 1]) box(o, s * 0.38, 1.254, 0, 0.259, 0.175, 0.237, 0x534858);
+      }
+      box(o, 0, out ? -0.109 : 0.012, 0, 1.121, out ? 0.287 : 0.04, 0.44, edge);
+      for (const s of [-1, 1]) {
+        box(o, s * 0.459, 0.475, 0, 0.143, 0.974, 0.288, jamb);
+        for (let h of [0.091, 0.874]) {
+          box(o, s * 0.464, h, 0, 0.198, 0.155, 0.347, edge);
+          box(o, s * 0.464, h + 0.064, 0, 0.214, 0.037, 0.365, timber ? 0x49271c : 0x504750);
+        }
+        if (!timber)
+          for (let j = 0; j < 4; j++) box(o, s * 0.463, 0.237 + j * 0.157, 0, 0.147, 0.152, 0.299, 0x877677);
+        else box(o, s * 0.47, 0.481, 0.147, 0.033, 0.67, 0.021, edge);
+      }
+      for (let j = -5; j <= 5; j++) {
+        const theta = (j * PI) / 11;
+        box(
+          o,
+          0.46 * sin(theta),
+          0.91 + 0.46 * cos(theta),
+          0,
+          0.136,
+          j === 0 ? 0.213 : 0.151,
+          j === 0 ? 0.371 : 0.306,
+          j === 0 ? edge : j % 2 ? jamb : edge,
+          'flat',
+          0,
+          0,
+          -theta,
+        );
+      }
+      for (let sign of pass ? [-1, 1] : [1]) shape(o, 'gem', 0, 1.373, sign * 0.189, 0.063, 0.135, 0.031, brass);
+      attach(root, o, x, ground(d, x, y), y, rot);
+    }
+    function gateModel(o, a, d) {
+      o.rotation.y = doorPose(a, d).rot;
+      const pass = a.open != null,
+        iron = 0x342d32;
+      // Отдельное полотно с обеих сторон. Наличники остаются на месте при открытии.
+      const slats = 11;
+      for (let i = 0; i < slats; i++) {
+        const x = (i - 5) * 0.074,
+          h = 0.909 + Math.sqrt(0.412 ** 2 - x * x);
+        box(o, x, h / 2, 0.045, 0.0748, h, 0.076, i % 2 ? 0xa05b34 : 0x87462c, 'tile3');
+      }
+      for (const sign of pass ? [-1, 1] : [1]) {
+        const face = 0.045 + 0.041 * sign;
+        for (let y of [0.128, 0.388, 0.857, 1.055]) {
+          const len = y > 1 ? 0.595 : 0.789;
+          box(o, 0, y, face, len, 0.056, 0.025, iron);
+          box(o, 0, y + 0.024, face + sign * 0.012, len, 0.009, 0.009, metal);
+          for (let j = -3; j <= 3; j++)
+            shape(o, 'gem', j * len * 0.145, y, face + sign * 0.019, 0.026, 0.026, 0.017, brass);
+        }
+        for (let y of [0.128, 0.857]) box(o, -0.368, y, face, 0.054, 0.127, 0.067, metal);
+        const x = pass ? 0 : 0.235;
+        box(o, x, 0.575, face, 0.124, 0.152, 0.026, iron);
+        if (pass) {
+          shape(
+            o,
+            'gem',
+            0,
+            0.575,
+            face + 0.015 * sign,
+            0.093,
+            0.132,
+            0.025,
+            a.locked ? (d.depth ? 0x89ebff : 0xffbc53) : brass,
+            a.locked ? '!gold' : 'flat',
+          );
+          box(o, 0, 0.57, face + 0.031 * sign, 0.014, 0.032, 0.006, iron);
+        } else {
+          shape(o, 'hex', x, 0.602, 0.115, 0.045, 0.04, 0.045, brass, 'flat', PI / 2);
+          for (let j = 0; j < 10; j++)
+            box(
+              o,
+              x + 0.045 * sin((j * TAU) / 10),
+              0.557 + 0.045 * cos((j * TAU) / 10),
+              0.134,
+              0.034,
+              0.013,
+              0.013,
+              brass,
+              'flat',
+              0,
+              0,
+              (-j * TAU) / 10,
+            );
+          box(o, 0, 0.731, 0.092, 0.369, 0.171, 0.025, iron);
+          for (let j = -3; j <= 3; j++)
+            box(
+              o,
+              j * 0.047,
+              0.73,
+              0.106,
+              0.028,
+              0.131,
+              0.01,
+              d.heights && a.to !== 'crypt' ? 0xffbd66 : 0x1d1921,
+              '!lit',
+            );
+        }
+      }
+    }
+    function fixtures(d) {
+      const result = [];
+      for (let p of d.lights) {
+        // Находим поверхность рядом с исходной точкой, в том числе для старых сохранений.
+        let best = null,
+          near = 0.48;
+        for (let i = Math.floor(p.x) - 1; i <= Math.floor(p.x) + 1; i++)
+          for (let j = Math.floor(p.y) - 1; j <= Math.floor(p.y) + 1; j++) {
+            const k = cell(i, j);
+            if (!d.tiles[k]) continue;
+            for (const [nx, ny] of [
+              [1, 0],
+              [-1, 0],
+              [0, 1],
+              [0, -1],
+            ]) {
+              if (d.tiles[k - nx - ny * N]) continue;
+              const wx = nx ? i + (nx < 0 ? 1 : 0) : clamp(p.x, i + 0.115, i + 0.885);
+              const wy = ny ? j + (ny < 0 ? 1 : 0) : clamp(p.y, j + 0.115, j + 0.885);
+              const delta = Math.hypot(p.x - wx, p.y - wy);
+              if (delta >= near) continue;
+              near = delta;
+              best = { wx, wy, x: wx + 0.18 * nx, y: wy + 0.18 * ny, rot: Math.atan2(nx, ny) };
+            }
+          }
+        const fixture = best || { ...p, hanging: true };
+        if (
+          gates(d)
+            .concat(d.doors)
+            .some((a) => dist(a, fixture) < 0.79) ||
+          result.some((a) => dist(a, fixture) < 0.6)
+        )
+          continue;
+        fixture.phase = p.phase;
+        result.push(fixture);
+      }
+      return result;
+    }
+    function sconce(root, a) {
+      const o = new T.Group(),
+        iron = 0x312a2b;
+      if (a.hanging) {
+        shape(o, 'hex', 0, roof - 0.041, 0, 0.21, 0.091, 0.21, iron);
+        shape(o, 'hex', 0, 1.43, 0, 0.026, 0.49, 0.026, brass);
+        shape(o, 'cap', 0, 1.297, 0, 0.295, 0.116, 0.295, iron);
+        shape(o, 'hex', 0, 1.142, 0, 0.153, 0.211, 0.153, 0xffc167, '!lit');
+        for (let j = 0; j < 6; j++)
+          box(o, 0.1 * sin((j * PI) / 3), 1.14, 0.1 * cos((j * PI) / 3), 0.023, 0.246, 0.023, iron);
+        for (let h of [1.03, 1.238]) shape(o, 'hex', 0, h, 0, 0.259, 0.035, 0.259, brass);
+        shape(o, 'gem', 0, 0.955, 0, 0.118, 0.145, 0.118, iron);
+        attach(root, o, a.x, 0, a.y, 0);
+        return;
+      }
+      box(o, 0, 0.858, 0.019, 0.123, 0.325, 0.061, iron);
+      for (let h of [0.739, 0.981]) shape(o, 'hex', 0, h, 0.057, 0.032, 0.018, 0.032, brass, 'flat', PI / 2);
+      box(o, 0, 0.856, 0.109, 0.04, 0.028, 0.19, iron);
+      box(o, 0, 0.797, 0.111, 0.032, 0.196, 0.033, iron, 'flat', 0.835);
+      shape(o, 'hex', 0, 0.856, 0.18, 0.044, 0.351, 0.044, 0x66371f);
+      for (let h of [0.712, 0.853, 0.961]) shape(o, 'hex', 0, h, 0.18, 0.072, 0.036, 0.072, brass);
+      shape(o, 'cap', 0, 1, 0.18, 0.146, 0.114, 0.146, iron, 'flat', PI);
+      shape(o, 'cyl', 0, 1.054, 0.18, 0.155, 0.021, 0.155, brass);
+      shape(o, 'cone', 0, 1.144, 0.18, 0.137, 0.199, 0.137, 0xff7822, '!lit', 0.07, 0, 0.17);
+      shape(o, 'cone', 0.011, 1.116, 0.186, 0.121, 0.156, 0.121, 0xffda53, '!lit', 0, 0, -0.17);
+      shape(o, 'cone', 0, 1.09, 0.202, 0.084, 0.093, 0.085, 0xfff4ac, '!lit');
+      attach(root, o, a.wx, 0, a.wy, a.rot);
+    }
+
     function buildLevel(d) {
       if (grip) {
         disposeGroup(grip);
@@ -2476,9 +2752,11 @@
       }
       let root = group(levelScene);
       levelScene.userData.sky = null;
+      lightMounts = fixtures(d);
       if (d.heights) landscape3D(d, root);
       else interior(d, root);
-      if (d.lights.length) {
+      for (const a of [...gates(d), ...d.doors]) portalFrame(root, d, a);
+      if (lightMounts.length) {
         // Все ореолы рисуются одним набором точек.
         let canvas = sheet(64),
           ctx = canvas.getContext('2d'),
@@ -2496,16 +2774,12 @@
           depthWrite: false,
         });
         materials.set('glows', glows);
-        const geometry = new T.BufferGeometry().setFromPoints(d.lights.map((a) => new T.Vector3(a.x, 1.15, a.y)));
+        const geometry = new T.BufferGeometry().setFromPoints(
+          lightMounts.map((a) => new T.Vector3(a.x, 1.15, a.y)),
+        );
         root.add(new T.Points(geometry, glows));
       }
-      for (let a of d.lights) {
-        let { x, y: z } = a;
-        shape(root, 'hex', x, 0.87, z, 0.048, 0.39, 0.048, 0x4d3021);
-        shape(root, 'cap', x, 1.02, z, 0.14, 0.12, 0.14, 0x49332b, 'flat', PI);
-        shape(root, 'cone', x, 1.18, z, 0.12, 0.26, 0.12, 0xff9827, '!lit', 0, 0, 0.13);
-        shape(root, 'cone', x, 1.13, z, 0.128, 0.18, 0.128, 0xffed96, '!lit');
-      }
+      for (const a of lightMounts) sconce(root, a);
       bake(root);
     }
     function syncCamera(p, aim = false) {
@@ -2517,7 +2791,7 @@
       let sources = [
         ...S.bursts,
         ...S.bolts.filter((b) => b.type !== 'arrow'),
-        ...d.lights.slice().sort((a, b) => dist(p, a) - dist(p, b)),
+        ...lightMounts.slice().sort((a, b) => dist(p, a) - dist(p, b)),
       ];
       lamps3.forEach((l, i) => {
         const a = sources[i];
@@ -2580,91 +2854,664 @@
       shape(o, 'cone', 0, 0, -0.02, 0.025, 0.048, 0.025, metal, 'flat', -PI / 2);
       box(o, 0, 0, 0.304, 0.004, 0.025, 0.069, 0xffdcb7);
     }
-    function figure(o, a) {
-      const sk = a.type === 'skeleton',
-        r = random(a.look || 2),
-        host = a.host,
-        skin = sk ? bone : [0xce8859, 0xb8764e, 0xd69260, 0x8e5039][a.look % 4],
-        hair = host ? 0x702e18 : r() < 0.5 ? 0x35222a : 0xbf9e72,
-        cloth = sk ? 0x4c2634 : host ? 0x2a5663 : [0x87333a, 0x394769, 0x384d3a, 0x674067][a.look % 4],
-        coat = host ? 0x8f4a28 : cloth;
+    // Контуры снизу вверх: высота, полуоси, смещение вперёд и вбок.
+    // Грани сохраняют собственную нормаль, все детали попадают в общий меш сустава.
+    function profile(o, color, rows, sides = 10) {
+      const b = batch(o, 'flat'),
+        c = new T.Color(color);
+      const n = new T.Vector3(),
+        v = new T.Vector3();
+      function tri(a, p, q, tint) {
+        n.subVectors(p, a).cross(v.subVectors(q, a));
+        if (n.lengthSq() < 1e-18) return;
+        n.normalize();
+        for (let pt of [a, p, q]) {
+          b.position.push(pt.x, pt.y, pt.z);
+          b.normal.push(n.x, n.y, n.z);
+          b.uv.push(0, 0);
+          b.color.push(c.r * tint, c.g * tint, c.b * tint);
+        }
+      }
+      let prev;
+      for (const [y, rx, rz, z = 0, x = 0, shade = 1] of rows) {
+        const ring = Array.from({ length: sides }, (_, i) => {
+          const a = ((i + 0.5) * TAU) / sides;
+          return new T.Vector3(x + rx * sin(a), y, z + rz * cos(a));
+        });
+        if (prev)
+          for (let i = 0; i < sides; i++) {
+            const j = (i + 1) % sides,
+              k = shade * (i % 2 ? 0.97 : 1);
+            tri(prev[i], prev[j], ring[j], k);
+            tri(prev[i], ring[j], ring[i], k);
+          }
+        else for (let j = 2; j < sides; j++) tri(ring[0], ring[j], ring[j - 1], 0.72);
+        prev = ring;
+      }
+      for (let j = 2; j < sides; j++) tri(prev[0], prev[j - 1], prev[j], 1.07);
+    }
+    function villager(o, a) {
+      const host = a.host,
+        guard = a.guard,
+        role = guard ? 6 : host ? 0 : Math.max(1, S.inn.npcs.indexOf(a)),
+        hood = role === 2 || role === 5,
+        braid = role === 1 || role === 4,
+        beard = host || role === 3,
+        tint = (col, f) => new T.Color(col).multiplyScalar(f),
+        skin = [0xd99560, 0xb27550, 0xe5ac79, 0xc58254][a.look % 4],
+        shade = tint(skin, 0.69),
+        hair = host ? 0x5c2c1b : role === 3 ? 0xa79981 : [0x342128, 0xa2542c, 0x542a24, 0x362329][a.look % 4],
+        cloth = [0x265051, 0x7f3037, 0x4c3a69, 0x42534b, 0x245366, 0x7d4927, 0x29354a][role],
+        shirt = host ? 0xe0bd87 : guard ? metal : tint(cloth, 1.3),
+        trim = guard ? 0xdea95c : 0xc38b46,
+        apron = 0x79412b,
+        ink = 0x26171b;
       const trunk = group(o, 0, 0.46, 0),
-        head = group(trunk, 0, 0.4, 0);
-      if (a.guard) {
-        shape(head, 'cap', 0, 0.119, 0, 0.281, 0.146, 0.269, metal);
-        shape(head, 'hex', 0, 0.062, 0, 0.282, 0.039, 0.266, brass);
-        shape(head, 'gem', 0, 0.193, 0, 0.046, 0.16, 0.25, 0xc43828);
-        box(trunk, 0, 0.151, 0.117, 0.26, 0.25, 0.056, metal);
-        shape(trunk, 'gem', 0, 0.152, 0.152, 0.081, 0.17, 0.029, brass);
-      }
-      o.userData.rig = { trunk, head, arms: [], legs: [] };
-      shape(o, 'cyl', 0, 0.004, 0, 0.47, 0.004, 0.29, 0x271c23);
-      box(trunk, 0, 0.105, -0.069, 0.06, 0.36, 0.065, skin);
-      if (sk) {
-        for (let j = 0; j < 5; j++)
-          shape(trunk, 'hex', 0, 0.117 + 0.039 * j, 0, 0.197 + 0.019 * j, 0.018, 0.161, bone);
-        box(trunk, 0, 0.207, 0.08, 0.026, 0.188, 0.021, bone);
-        box(trunk, 0, -0.032, -0.137, 0.254, 0.59, 0.032, cloth, 'flat', 0.15);
+        head = group(trunk, 0, 0.412, 0);
+      const rig = (o.userData.rig = { trunk, head, arms: [], legs: [], elbows: [], role, phase: a.look * 0.013 });
+      // Мягкая тень под подошвами.
+      shape(o, 'cyl', 0, 0.003, 0, 0.4, 0.004, 0.28, 0x201a21, 'shade');
+      profile(
+        trunk,
+        skin,
+        [
+          [0.28, 0.055, 0.05],
+          [0.382, 0.046, 0.048, 0.009],
+        ],
+        8,
+      );
+      profile(
+        trunk,
+        cloth,
+        [
+          [-0.024, 0.117, 0.086],
+          [0.075, host ? 0.145 : 0.111, 0.098, 0.006],
+          [0.201, 0.151, 0.097, 0.005],
+          [0.273, 0.161, 0.085],
+          [0.3, 0.096, 0.073],
+          [0.31, 0.062, 0.059],
+        ],
+        12,
+      );
+      profile(
+        trunk,
+        guard ? 0x393246 : cloth,
+        [
+          [-(braid ? 0.36 : 0.146), braid ? 0.188 : 0.154, 0.125],
+          [0.01, 0.12, 0.099],
+        ],
+        12,
+      );
+      // Воротник, рубаха и застёжки.
+      profile(
+        trunk,
+        shirt,
+        [
+          [0.256, 0.092, 0.078],
+          [0.289, 0.078, 0.073],
+          [0.325, 0.069, 0.061],
+        ],
+        10,
+      );
+      profile(
+        trunk,
+        tint(cloth, 0.58),
+        [
+          [0.279, 0.146, 0.094],
+          [0.313, 0.083, 0.073],
+          [0.327, 0.071, 0.068],
+        ],
+        12,
+      );
+      profile(
+        trunk,
+        trim,
+        [
+          [0.279, 0.147, 0.095],
+          [0.286, 0.139, 0.092],
+        ],
+        12,
+      );
+      if (host) {
+        box(trunk, 0, 0.123, 0.109, 0.195, 0.213, 0.019, apron);
+        box(trunk, 0, -0.083, 0.116, 0.219, 0.213, 0.023, apron, 'flat', -0.085);
+        box(trunk, 0, -0.175, 0.136, 0.214, 0.009, 0.005, trim);
+        for (let s of [-1, 1]) {
+          box(trunk, s * 0.093, 0.248, 0.082, 0.026, 0.13, 0.021, leather, 'flat', -0.47, 0, -s * 0.13);
+          box(trunk, s * 0.086, 0.205, 0.117, 0.036, 0.035, 0.01, trim);
+          box(trunk, s * 0.086, 0.205, 0.124, 0.019, 0.02, 0.005, 0x543122);
+          box(trunk, s * 0.089, 0.126, 0.12, 0.003, 0.106, 0.003, 0xd18e54);
+        }
+        box(trunk, 0, 0.108, 0.122, 0.098, 0.058, 0.009, 0x68351f);
+        box(trunk, 0, 0.137, 0.129, 0.102, 0.008, 0.008, trim);
+        for (let x of [-0.023, 0.014])
+          shape(trunk, 'hex', x, 0.154, 0.124, 0.012, 0.062, 0.012, 0xf5c785, 'flat', 0, 0, x * 5);
       } else {
-        shape(trunk, 'cap', 0, 0.16, 0, 0.34, 0.34, 0.21, cloth, 'flat', PI);
-        shape(trunk, 'cap', 0, -0.068, 0, 0.36, 0.21, 0.23, coat);
-        box(trunk, 0, 0.113, 0.108, 0.174, 0.307, 0.022, coat);
+        profile(
+          trunk,
+          guard ? 0x47586d : tint(cloth, 0.65),
+          [
+            [guard ? -0.28 : -0.12, 0.176, 0.052, -0.11],
+            [0.21, 0.163, 0.079, -0.067],
+            [0.286, 0.131, 0.071, -0.042],
+          ],
+          10,
+        );
+        profile(
+          trunk,
+          guard ? metal : cloth,
+          [
+            [0.19, 0.206, 0.122],
+            [0.251, 0.194, 0.117],
+            [0.297, 0.14, 0.098],
+            [0.336, 0.079, 0.075],
+          ],
+          12,
+        );
+        profile(
+          trunk,
+          trim,
+          [
+            [0.186, 0.21, 0.125],
+            [0.195, 0.208, 0.124],
+          ],
+          12,
+        );
         for (let s of [-1, 1])
-          box(trunk, s * 0.079, 0.249, 0.114, 0.019, 0.14, 0.026, brass, 'flat', 0, 0, s * -0.41);
-        shape(trunk, 'gem', 0, 0.235, 0.14, 0.053, 0.085, 0.02, brass);
+          box(trunk, s * 0.049, 0.244, 0.114, 0.013, 0.149, 0.01, trim, 'flat', -0.27, 0, -s * 0.77);
+        shape(trunk, 'gem', 0, 0.193, 0.127, 0.056, 0.075, 0.026, brass);
+        shape(trunk, 'gem', 0, 0.193, 0.141, 0.029, 0.042, 0.018, guard ? 0xa32a23 : 0x56b6aa);
+        if (guard) {
+          for (let j = 0; j < 3; j++)
+            profile(
+              trunk,
+              metal,
+              [
+                [0.04 + j * 0.044, 0.153, 0.12],
+                [0.095 + j * 0.044, 0.142, 0.104],
+              ],
+              12,
+            );
+          for (let j = 0; j < 4; j++)
+            box(trunk, (j - 1.5) * 0.064, -0.064, 0.109, 0.056, 0.121, 0.023, metal, 'flat', -0.14);
+        }
       }
-      shape(trunk, 'hex', 0, 0.012, 0, 0.273, 0.062, 0.243, leather);
-      box(trunk, 0, 0.009, 0.124, 0.066, 0.048, 0.018, brass);
-      box(trunk, 0, 0.009, 0.134, 0.042, 0.026, 0.008, 0x513525);
-      shape(head, 'rock', 0, 0.027, 0, 0.229, 0.244, 0.218, skin);
-      box(head, 0, -0.021, 0.038, 0.153, 0.127, 0.113, skin);
-      box(head, 0, -0.016, 0.1, 0.029, 0.059, 0.03, sk ? 0x302126 : skin);
-      if (sk) {
-        for (let i = -3; i <= 3; i++) box(head, i * 0.017, -0.062, 0.1, 0.014, 0.028, 0.021, bone);
-        box(head, 0, -0.088, 0.069, 0.132, 0.026, 0.06, 0xbca77e);
+      profile(
+        trunk,
+        leather,
+        [
+          [-0.023, 0.148, 0.135],
+          [0.024, 0.148, 0.134],
+        ],
+        12,
+      );
+      for (let h of [-0.022, 0.021])
+        profile(
+          trunk,
+          0xb57740,
+          [
+            [h - 0.002, 0.15, 0.136],
+            [h + 0.002, 0.15, 0.136],
+          ],
+          12,
+        );
+      box(trunk, 0, 0, 0.135, 0.064, 0.043, 0.013, brass);
+      box(trunk, 0, 0, 0.143, 0.044, 0.026, 0.007, 0x462b20);
+      box(trunk, -0.014, 0, 0.149, 0.033, 0.004, 0.006, trim);
+      shape(trunk, 'rock', 0.13, -0.028, 0.067, 0.088, 0.112, 0.075, 0x674029);
+      box(trunk, 0.132, -0.016, 0.1, 0.062, 0.036, 0.013, leather);
+      shape(trunk, 'gem', 0.131, -0.023, 0.11, 0.015, 0.017, 0.007, trim);
+      // Скулы, подбородок, переносица, надбровные дуги.
+      profile(
+        head,
+        skin,
+        [
+          [-0.075, 0.029, 0.031, 0.043],
+          [-0.053, 0.055, 0.057, 0.024],
+          [-0.018, 0.073, 0.079, 0.012],
+          [0.005, 0.074, 0.081, 0.006],
+          [0.033, 0.076, 0.085, 0.003],
+          [0.067, 0.07, 0.07, -0.005],
+          [0.086, 0.041, 0.045, -0.01],
+        ],
+        12,
+      );
+      profile(
+        head,
+        shade,
+        [
+          [-0.03, 0.016, 0.012, 0.093],
+          [-0.021, 0.014, 0.019, 0.094],
+          [0.019, 0.007, 0.009, 0.082],
+        ],
+        8,
+      );
+      box(head, 0, -0.045, 0.086, 0.041, 0.004, 0.009, 0x683428);
+      for (const s of [-1, 1]) {
+        const x = s * 0.03;
+        shape(head, 'rock', s * 0.074, -0.005, 0.003, 0.027, 0.049, 0.034, shade);
+        if (braid || host) shape(head, 'gem', s * 0.079, -0.036, 0.01, 0.012, 0.031, 0.017, trim);
+        box(head, x, 0.004, 0.083, 0.033, 0.013, 0.009, tint(skin, 0.43), 'flat', 0, s * 0.27);
+        box(head, x, 0.003, 0.088, 0.026, 0.008, 0.005, 0xffddb1, 'flat', 0, s * 0.27);
+        box(head, x, 0.003, 0.091, 0.009, 0.009, 0.005, 0x251a19);
+        box(head, x, 0.019, 0.086, 0.045, 0.009, 0.01, hair, 'flat', 0, s * 0.31, s * (host ? 0.11 : 0.055));
+        if (beard) {
+          profile(
+            head,
+            hair,
+            [
+              [-0.097, 0.002, 0.003, 0.084, s * 0.021],
+              [-0.065, 0.024, 0.021, 0.081, s * 0.042],
+              [-0.016, 0.014, 0.025, 0.048, s * 0.059],
+              [0.016, 0.009, 0.02, 0.028, s * 0.065],
+            ],
+            7,
+          );
+          box(head, s * 0.022, -0.038, 0.1, 0.049, 0.016, 0.015, hair, 'flat', 0, s * 0.21, -s * 0.28);
+        }
+      }
+      if (beard) {
+        profile(
+          head,
+          hair,
+          [
+            [-0.124, 0.013, 0.015, 0.076],
+            [-0.091, 0.041, 0.03, 0.075],
+            [-0.064, 0.058, 0.034, 0.063],
+            [-0.051, 0.045, 0.022, 0.073],
+          ],
+          10,
+        );
+        for (let j = -2; j <= 2; j++)
+          shape(head, 'gem', j * 0.015, -0.085, 0.102, 0.022, 0.061 - 0.006 * Math.abs(j), 0.012, tint(hair, 1.34));
+      }
+      profile(
+        head,
+        hair,
+        [
+          [0.04, 0.082, 0.092, -0.005],
+          [0.074, 0.081, 0.088, -0.007],
+          [0.096, 0.056, 0.066, -0.012],
+          [0.103, 0.023, 0.024, -0.017],
+        ],
+        12,
+      );
+      profile(
+        head,
+        hair,
+        [
+          [-0.069, 0.058, 0.038, -0.048],
+          [0.042, 0.088, 0.068, -0.031],
+          [0.063, 0.078, 0.072, -0.025],
+        ],
+        10,
+      );
+      if (guard) {
+        profile(
+          head,
+          metal,
+          [
+            [0.031, 0.094, 0.106],
+            [0.079, 0.088, 0.093],
+            [0.109, 0.054, 0.064],
+            [0.122, 0.013, 0.022],
+          ],
+          10,
+        );
+        profile(
+          head,
+          trim,
+          [
+            [0.026, 0.098, 0.108],
+            [0.041, 0.099, 0.108],
+          ],
+          12,
+        );
+        box(head, 0, 0.015, 0.106, 0.018, 0.058, 0.011, trim);
+        for (let s of [-1, 1])
+          box(head, s * 0.072, -0.021, 0.047, 0.021, 0.109, 0.083, metal, 'flat', 0.15, s * 0.32);
+        shape(head, 'gem', 0, 0.132, -0.014, 0.033, 0.121, 0.209, 0xab3430);
+      } else if (hood) {
+        profile(
+          head,
+          tint(cloth, 0.8),
+          [
+            [0.038, 0.109, 0.119],
+            [0.089, 0.094, 0.105, -0.017],
+            [0.119, 0.064, 0.081, -0.051],
+            [0.137, 0.018, 0.041, -0.083],
+          ],
+          10,
+        );
+        for (let s of [-1, 1]) {
+          profile(
+            head,
+            cloth,
+            [
+              [-0.127, 0.059, 0.084, -0.014, 0.078 * s],
+              [0.064, 0.029, 0.092, 0.002, 0.08 * s],
+            ],
+            8,
+          );
+          box(head, s * 0.066, -0.03, 0.076, 0.012, 0.146, 0.011, trim, 'flat', 0, s * 0.35, s * 0.14);
+        }
       } else {
-        shape(head, 'rock', 0, 0.093, -0.012, 0.253, 0.164, 0.243, hair);
-        box(head, 0, 0.017, -0.065, 0.194, 0.154, 0.087, hair);
-        if (host || a.look % 2 === 0) shape(head, 'cap', 0, -0.078, 0.065, 0.173, 0.11, 0.105, hair, 'flat', PI);
-        box(head, 0, -0.057, 0.112, 0.069, 0.011, 0.01, 0x52262a);
+        for (let i = -2; i <= 2; i++)
+          shape(
+            head,
+            'rock',
+            i * 0.026,
+            0.058 + i * 0.003,
+            0.067 - 0.007 * i * i,
+            0.06,
+            0.053,
+            0.052,
+            tint(hair, 1 + i * 0.09),
+            'flat',
+            0,
+            0,
+            0.48,
+          );
+        if (braid)
+          for (let i = 0; i < 6; i++)
+            shape(head, 'rock', 0.012 * sin(i * 3), -0.032 - i * 0.029, -0.086, 0.055, 0.061, 0.052, hair);
       }
       for (let s of [-1, 1]) {
-        box(head, s * 0.043, 0.014, 0.098, 0.055, sk ? 0.048 : 0.016, 0.021, sk ? 0x211522 : 0xffe6bd);
-        box(head, s * 0.043, 0.012, 0.111, 0.017, 0.02, 0.008, sk ? 0xff4711 : 0x291e23, sk ? '!lit' : 'flat');
-        box(head, s * 0.045, 0.042, 0.102, 0.069, 0.018, 0.027, sk ? 0xcbb38b : hair, 'flat', 0, 0, s * 0.22);
-        if (!sk) {
-          box(head, s * 0.088, 0.025, 0.029, 0.021, 0.106, 0.074, hair);
-          shape(head, 'gem', s * 0.096, -0.012, 0.008, 0.044, 0.075, 0.033, skin);
-        }
-        const arm = group(trunk, s * 0.183, 0.26, 0),
-          leg = group(o, s * 0.077, 0.422, 0);
-        o.userData.rig.arms.push(arm);
-        o.userData.rig.legs.push(leg);
-        shape(arm, 'hex', 0, -0.103, 0, sk ? 0.045 : 0.101, 0.237, sk ? 0.044 : 0.112, sk ? bone : cloth);
-        shape(arm, 'cap', 0, -0.006, 0, 0.151, 0.093, 0.162, sk ? metal : cloth);
-        shape(arm, 'hex', 0, -0.052, 0, 0.148, 0.016, 0.155, brass);
-        box(arm, 0, -0.256, 0.026, 0.063, 0.133, 0.071, sk ? metal : leather, 'flat', -0.41);
-        shape(arm, 'rock', 0, -0.332, 0.065, 0.094, 0.1, 0.091, skin);
-        shape(leg, 'hex', 0, -0.186, 0, sk ? 0.049 : 0.117, 0.364, sk ? 0.05 : 0.118, sk ? bone : 0x3b3038);
-        box(leg, 0, -0.32, 0, 0.096, 0.167, 0.113, sk ? metal : leather);
-        box(leg, 0, -0.395, 0.033, 0.111, 0.06, 0.176, 0x392631);
-        box(leg, 0, -0.249, 0, 0.101, 0.016, 0.12, brass);
-        if (sk) {
-          let equip = group(arm, 0, -0.326, 0.115);
-          if (s < 0) {
-            weapon(equip, 'sword');
-            o.userData.rig.blade = equip;
-            equip.rotation.x = 1.13;
-          } else shield(equip);
+        const arm = group(trunk, s * 0.163, 0.248, 0),
+          elbow = group(arm, 0, -0.156, 0),
+          leg = group(o, s * 0.068, 0.433, 0);
+        rig.arms.push(arm);
+        rig.elbows.push(elbow);
+        rig.legs.push(leg);
+        profile(
+          arm,
+          shirt,
+          [
+            [-0.17, 0.039, 0.037],
+            [-0.129, 0.052, 0.049],
+            [-0.041, 0.058, 0.063],
+            [0.015, 0.052, 0.056],
+            [0.034, 0.024, 0.031],
+          ],
+          9,
+        );
+        if (guard || host)
+          profile(
+            arm,
+            guard ? metal : cloth,
+            [
+              [guard ? -0.088 : -0.051, 0.068, 0.071],
+              [-0.014, 0.069, 0.074],
+              [0.031, 0.045, 0.05],
+            ],
+            9,
+          );
+        for (let y of [-0.143, -0.126])
+          profile(
+            arm,
+            host ? 0xffdaa1 : trim,
+            [
+              [y, 0.055, 0.055],
+              [y + 0.011, 0.055, 0.055],
+            ],
+            9,
+          );
+        profile(
+          elbow,
+          host ? skin : leather,
+          [
+            [-0.139, 0.027, 0.028],
+            [-0.061, 0.036, 0.04],
+            [-0.018, 0.038, 0.038],
+            [0.016, 0.032, 0.031],
+          ],
+          9,
+        );
+        profile(
+          elbow,
+          guard ? metal : leather,
+          [
+            [-0.137, 0.032, 0.034],
+            [-0.091, 0.038, 0.04],
+          ],
+          9,
+        );
+        profile(
+          elbow,
+          trim,
+          [
+            [-0.107, 0.038, 0.04],
+            [-0.101, 0.039, 0.041],
+          ],
+          9,
+        );
+        shape(elbow, 'rock', 0, -0.163, 0.006, 0.064, 0.087, 0.075, guard ? leather : skin);
+        shape(elbow, 'rock', -s * 0.021, -0.153, 0.032, 0.022, 0.043, 0.027, guard ? leather : shade);
+        profile(
+          leg,
+          0x43303a,
+          [
+            [-0.231, 0.043, 0.048],
+            [-0.15, 0.054, 0.063],
+            [-0.032, 0.071, 0.081],
+            [0.008, 0.06, 0.065],
+          ],
+          9,
+        );
+        profile(
+          leg,
+          guard ? metal : leather,
+          [
+            [-0.407, 0.045, 0.051],
+            [-0.345, 0.043, 0.042],
+            [-0.245, 0.056, 0.06],
+            [-0.2, 0.059, 0.062],
+          ],
+          9,
+        );
+        profile(
+          leg,
+          0x321f1d,
+          [
+            [-0.431, 0.056, 0.095, 0.032],
+            [-0.412, 0.056, 0.094, 0.033],
+            [-0.381, 0.049, 0.068, 0.018],
+            [-0.364, 0.042, 0.047, 0.005],
+          ],
+          9,
+        );
+        for (let y of [-0.361, -0.22])
+          profile(
+            leg,
+            0x93603c,
+            [
+              [y, 0.058, 0.063],
+              [y + 0.013, 0.058, 0.063],
+            ],
+            9,
+          );
+        leg.rotation.y = s * 0.15;
+        if (!guard && s === -1 && [2, 3].includes(role)) {
+          shape(elbow, 'cyl', 0, -0.215, 0.034, 0.077, 0.105, 0.077, 0x996c39, 'flat', 1.33);
+          for (let t of [-0.046, 0.046])
+            shape(
+              elbow,
+              'cyl',
+              0,
+              -0.215 + t * cos(1.33),
+              0.034 + t * sin(1.33),
+              0.081,
+              0.01,
+              0.081,
+              brass,
+              'flat',
+              1.33,
+            );
         }
       }
     }
+    function idleVillager(o, a) {
+      const { trunk, head, arms, elbows, role, phase } = o.userData.rig;
+      const t = S.time,
+        breath = sin(t * 2.15 + phase),
+        nod = sin(t * 0.72 + phase),
+        host = a.host,
+        guard = a.guard;
+      // Направление задаёт занятие. Поворот у стола и дозор не зависят от камеры.
+      const facing = [PI, 1.34, -1.92, -1.23, -1.85, -1.31, 2.77][role];
+      o.rotation.y = PI / 2 - facing;
+      trunk.position.y = 0.46 + 0.003 * breath;
+      trunk.rotation.y = 0.024 * nod;
+      head.rotation.y = (guard ? 0.26 : 0.068) * sin(t * 0.61 + phase);
+      head.rotation.x = (host ? 0.046 : guard ? 0 : 0.12) + 0.034 * nod;
+      for (let i = 0; i < 2; i++) {
+        const s = i ? 1 : -1;
+        arms[i].rotation.z = 0.15 * s;
+        arms[i].rotation.x = -0.096 + 0.045 * s * nod;
+        elbows[i].rotation.x = host ? -0.46 : guard ? -0.2 : -(0.3 + 0.1 * sin(t * 1.1 + phase));
+        elbows[i].rotation.z = -s * 0.12;
+        if (i === 0 && [2, 3].includes(role)) elbows[i].rotation.x = -1.24 + 0.074 * nod;
+        if (i === 1 && [0, 1, 4, 6].includes(role)) {
+          elbows[i].rotation.x = -1.17 + 0.045 * nod;
+          elbows[i].rotation.z = -0.84;
+          arms[i].rotation.x = -0.24;
+        }
+      }
+    }
+    function figure(o, a) {
+      if (a.type !== 'skeleton') return villager(o, a);
+      const trunk = group(o, 0, 0.46, 0),
+        head = group(trunk, 0, 0.395, 0);
+      const rig = (o.userData.rig = { trunk, head, arms: [], legs: [] });
+      const dark = 0x291f28,
+        aged = 0xb9a17f;
+      shape(o, 'cyl', 0, 0.003, 0, 0.46, 0.004, 0.29, 0x211b23, 'shade');
+      profile(trunk, 0x542131, [
+        [-0.27, 0.181, 0.036, -0.159],
+        [0.234, 0.156, 0.036, -0.102],
+        [0.268, 0.112, 0.054, -0.074],
+      ]);
+      for (let j = 0; j < 10; j++)
+        shape(trunk, 'hex', 0, 0.016 + 0.033 * j, -0.042, 0.05, 0.028, 0.057, j % 2 ? bone : aged);
+      for (let j = 0; j < 6; j++) {
+        const w = 0.083 + j * 0.01,
+          h = 0.082 + 0.033 * j;
+        for (let s of [-1, 1]) {
+          box(trunk, s * w * 0.61, h, 0.05, w, 0.014, 0.022, bone, 'flat', 0, s * 0.41, s * 0.24);
+          box(trunk, s * w, h + 0.016, -0.025, 0.016, 0.016, 0.115, aged);
+          box(trunk, s * w * 0.48, h + 0.016, -0.069, w, 0.018, 0.024, bone);
+        }
+      }
+      shape(trunk, 'gem', 0, 0.177, 0.074, 0.047, 0.192, 0.023, bone);
+      for (let s of [-1, 1])
+        box(trunk, s * 0.079, 0.269, 0.005, 0.154, 0.031, 0.048, bone, 'flat', 0, s * 0.27, -s * 0.13);
+      profile(trunk, leather, [
+        [-0.036, 0.123, 0.082],
+        [0.024, 0.115, 0.084],
+      ]);
+      for (let y of [-0.04, 0.02])
+        profile(trunk, brass, [
+          [y, 0.124, 0.087],
+          [y + 0.008, 0.124, 0.087],
+        ]);
+      shape(trunk, 'gem', 0, -0.008, 0.089, 0.073, 0.092, 0.032, brass);
+      profile(
+        head,
+        bone,
+        [
+          [-0.051, 0.045, 0.041, 0.045],
+          [-0.008, 0.081, 0.079, 0.017],
+          [0.038, 0.092, 0.099],
+          [0.078, 0.084, 0.093, -0.002],
+          [0.11, 0.049, 0.062, -0.006],
+          [0.115, 0.021, 0.021],
+        ],
+        10,
+      );
+      shape(head, 'gem', 0, -0.015, 0.095, 0.028, 0.042, 0.016, dark);
+      for (let j = -3; j <= 3; j++) box(head, j * 0.012, -0.056, 0.087 - 0.001 * j * j, 0.01, 0.027, 0.02, bone);
+      profile(
+        head,
+        aged,
+        [
+          [-0.093, 0.037, 0.041, 0.043],
+          [-0.072, 0.053, 0.049, 0.043],
+          [-0.066, 0.046, 0.039, 0.037],
+        ],
+        8,
+      );
+      for (let s of [-1, 1]) {
+        shape(head, 'rock', s * 0.037, 0.012, 0.09, 0.062, 0.059, 0.038, 0x1a1117);
+        shape(head, 'gem', s * 0.036, 0.009, 0.108, 0.022, 0.021, 0.01, 0xff5418, '!lit');
+        box(head, s * 0.037, 0.037, 0.098, 0.077, 0.022, 0.018, bone, 'flat', 0, s * 0.22, s * 0.29);
+        shape(head, 'rock', s * 0.055, -0.019, 0.074, 0.051, 0.031, 0.044, bone);
+        box(head, s * 0.052, -0.058, 0.039, 0.018, 0.056, 0.027, aged, 'flat', 0.65);
+        let arm = group(trunk, s * 0.169, 0.256, 0),
+          leg = group(o, s * 0.071, 0.423, 0);
+        rig.arms.push(arm);
+        rig.legs.push(leg);
+        shape(arm, 'hex', 0, -0.089, 0, 0.038, 0.182, 0.039, bone);
+        profile(
+          arm,
+          metal,
+          [
+            [-0.048, 0.079, 0.086],
+            [0.022, 0.066, 0.071],
+            [0.053, 0.017, 0.024],
+          ],
+          8,
+        );
+        profile(
+          arm,
+          brass,
+          [
+            [-0.054, 0.083, 0.089],
+            [-0.04, 0.083, 0.089],
+          ],
+          8,
+        );
+        shape(arm, 'rock', 0, -0.176, 0, 0.057, 0.058, 0.068, aged);
+        for (let k of [-1, 1]) box(arm, k * 0.013, -0.238, 0.033, 0.016, 0.152, 0.02, bone, 'flat', -0.47);
+        box(arm, 0, -0.281, 0.056, 0.053, 0.041, 0.057, leather, 'flat', -0.47);
+        shape(arm, 'rock', 0, -0.324, 0.08, 0.063, 0.071, 0.071, aged);
+        for (let j = 0; j < 4; j++) box(arm, 0, -0.303 - j * 0.014, 0.109, 0.052, 0.011, 0.029, bone);
+        box(leg, 0, -0.093, 0, 0.039, 0.2, 0.04, bone, 'flat', -0.1);
+        shape(leg, 'rock', 0, -0.191, 0.019, 0.066, 0.065, 0.076, aged);
+        for (let k of [-1, 1]) box(leg, k * 0.013, -0.269, 0.006, 0.02, 0.151, 0.02, bone, 'flat', 0.14);
+        profile(
+          leg,
+          metal,
+          [
+            [-0.412, 0.048, 0.045],
+            [-0.345, 0.044, 0.04],
+            [-0.295, 0.055, 0.052],
+          ],
+          8,
+        );
+        profile(
+          leg,
+          brass,
+          [
+            [-0.301, 0.056, 0.053],
+            [-0.288, 0.057, 0.054],
+          ],
+          8,
+        );
+        box(leg, 0, -0.395, 0.031, 0.096, 0.051, 0.155, 0x382a2a);
+        const equip = group(arm, 0, -0.326, 0.115);
+        if (s < 0) {
+          weapon(equip, 'sword');
+          rig.blade = equip;
+        } else shield(equip);
+      }
+    }
+
     function animateFigure(o, a) {
+      if (a.type !== 'skeleton') return idleVillager(o, a);
       let { arms, legs, head, trunk } = o.userData.rig,
         t = S.time,
-        sk = a.type === 'skeleton',
-        stride = sk && ['patrol', 'chase'].includes(a.state) ? sin(t * (a.slow > 0 ? 3 : 8)) * 0.51 : 0;
-      o.rotation.y = PI / 2 - (sk ? a.facing : angle(a, S.player));
+        stride = ['patrol', 'chase'].includes(a.state) ? sin(t * (a.slow > 0 ? 3 : 8)) * 0.51 : 0;
+      o.rotation.y = PI / 2 - a.facing;
       head.rotation.y = 0.095 * sin(t * 1.72 + a.x);
       trunk.position.y = 0.46 + 0.007 * sin(t * 3 + a.x);
       for (let j = 0; j < 2; j++) {
@@ -2672,7 +3519,7 @@
         arms[j].rotation.x = -legs[j].rotation.x - 0.11;
       }
       trunk.rotation.x = 0;
-      if (!sk) return;
+
       arms[1].rotation.x = -0.48;
       arms[0].rotation.z = a.state === 'windup' ? -0.49 : 0;
       o.userData.rig.blade.rotation.x = a.state === 'windup' ? 2.27 : 1.13;
@@ -2698,11 +3545,11 @@
         const mat = material(key);
         mat.color.setHex(a.state === 'hit' ? 0xff9d69 : 0x61eaff);
         o.traverse((m) => {
-          if (m.isMesh && m.material !== material('!lit')) m.material = mat;
+          if (m.isMesh && !m.material.transparent && m.material !== material('!lit')) m.material = mat;
         });
       } else
         o.traverse((m) => {
-          if (m.isMesh && m.material !== material('!lit')) m.material = material('flat');
+          if (m.isMesh && !m.material.transparent && m.material !== material('!lit')) m.material = material('flat');
         });
     }
     function furniture(o, a) {
@@ -2712,13 +3559,51 @@
         for (let x of [-0.23, 0.23]) box(o, x, 0.21, 0, 0.045, 0.436, 0.527, brass);
         box(o, 0, 0.21, 0, 0.103, 0.119, 0.538, brass);
       } else if (t === 'table') {
-        box(o, 0, 0.419, 0, 0.91, 0.071, 0.68, 0x8e532e);
-        for (let x of [-0.35, 0.35]) for (let z of [-0.24, 0.24]) box(o, x, 0.21, z, 0.062, 0.42, 0.062, leather);
-        box(o, 0, 0.458, 0, 0.34, 0.009, 0.69, 0x852d29);
-        for (let z of [-0.35, 0.35]) box(o, 0, 0.372, z, 0.34, 0.177, 0.012, 0x86282d);
-        if (!world().rooms) shape(o, 'hex', -0.28, 0.51, 0.09, 0.079, 0.114, 0.079, brass);
-        shape(o, 'hex', -0.33, 0.547, 0.21, 0.062, 0.19, 0.062, 0xffdfae);
-        shape(o, 'cone', -0.33, 0.677, 0.21, 0.045, 0.089, 0.045, 0xffc054, '!lit');
+        for (let j = -2; j <= 2; j++)
+          box(o, j * 0.182, 0.419, 0, 0.181, 0.071, 0.68, j % 2 ? 0x875032 : 0x9a5c38, 'tile3');
+        for (let x of [-0.35, 0.35]) {
+          for (let z of [-0.24, 0.24]) {
+            profile(
+              o,
+              leather,
+              [
+                [0, 0.054, 0.054, z, x],
+                [0.047, 0.048, 0.048, z, x],
+                [0.126, 0.031, 0.031, z, x],
+                [0.286, 0.046, 0.046, z, x],
+                [0.414, 0.052, 0.052, z, x],
+              ],
+              8,
+            );
+            shape(o, 'hex', x, 0.115, z, 0.091, 0.019, 0.091, brass);
+          }
+          box(o, x, 0.103, 0, 0.033, 0.052, 0.5, leather);
+        }
+        box(o, 0, 0.091, 0, 0.741, 0.053, 0.041, leather);
+        for (let s of [-1, 1]) {
+          box(o, 0, 0.359, s * 0.274, 0.762, 0.066, 0.042, leather);
+          box(o, 0, 0.372, s * 0.345, 0.32, 0.178, 0.013, 0x782a26);
+          for (let x of [-0.132, 0.132]) box(o, x, 0.372, s * 0.354, 0.008, 0.18, 0.005, brass);
+          for (let h of [0.293, 0.312]) box(o, 0, h, s * 0.354, 0.319, 0.007, 0.006, brass);
+          shape(o, 'gem', 0, 0.374, s * 0.354, 0.065, 0.09, 0.014, brass);
+          box(o, 0.133 * s, 0.465, 0, 0.009, 0.005, 0.69, brass);
+        }
+        box(o, 0, 0.458, 0, 0.32, 0.009, 0.697, 0x852d29);
+        if (!world().rooms) {
+          const u = 0.288,
+            v = -0.123;
+          shape(o, 'cyl', u, 0.51, v, 0.093, 0.109, 0.093, 0x865331);
+          for (let h of [0.466, 0.55]) shape(o, 'cyl', u, h, v, 0.099, 0.015, 0.099, brass);
+          shape(o, 'cyl', u, 0.566, v, 0.078, 0.006, 0.078, 0x4b2217);
+          box(o, u + 0.067, 0.517, v, 0.012, 0.066, 0.018, brass);
+          for (let h of [0.489, 0.545]) box(o, u + 0.055, h, v, 0.03, 0.008, 0.018, brass);
+          shape(o, 'cap', -0.038, 0.475, 0.007, 0.264, 0.031, 0.264, 0xa38869, 'flat', PI);
+          for (let j = -1; j <= 1; j++)
+            shape(o, 'rock', -0.036 + j * 0.057, 0.505, 0.01, 0.067, 0.072, 0.135, 0xd78d43, 'flat', 0, -0.22);
+        }
+        shape(o, 'cyl', -0.317, 0.468, 0.206, 0.122, 0.025, 0.122, brass);
+        shape(o, 'cyl', -0.317, 0.548, 0.206, 0.054, 0.148, 0.054, 0xfadc9a);
+        shape(o, 'cone', -0.317, 0.648, 0.206, 0.037, 0.072, 0.037, 0xffcd6b, '!lit', 0.12);
       } else if (t === 'crate') {
         box(o, 0, 0.297, 0, 0.61, 0.594, 0.61, 0xaf7038);
         box(o, 0, 0.297, 0, 0.614, 0.598, 0.614, 0xffffff, 'propcrate');
@@ -2727,11 +3612,40 @@
         box(o, 0, 0.446, 0, 0.73, 0.079, 0.94, 0x807980);
         shape(o, 'gem', 0, 0.51, 0, 0.28, 0.09, 0.59, brass);
       } else {
-        shape(o, 'cyl', 0, 0.32, 0, 0.56, 0.64, 0.56, t === 'oil' ? 0xa82d21 : 0x995227);
-        for (let h of [0.042, 0.215, 0.44, 0.61]) shape(o, 'cyl', 0, h, 0, 0.583, 0.049, 0.583, metal);
-        for (let k = 0; k < 8; k++)
-          box(o, 0.273 * sin((k * PI) / 4), 0.325, 0.273 * cos((k * PI) / 4), 0.02, 0.62, 0.02, leather);
-        if (t === 'oil') shape(o, 'cone', 0, 0.69, 0, 0.15, 0.13, 0.15, 0xff9421, '!lit');
+        const oil = t === 'oil';
+        profile(
+          o,
+          oil ? 0x9b2b26 : 0x8e502d,
+          [
+            [0, 0.246, 0.246],
+            [0.128, 0.281, 0.281],
+            [0.326, 0.297, 0.297],
+            [0.492, 0.281, 0.281],
+            [0.631, 0.244, 0.244],
+          ],
+          12,
+        );
+        for (let [h, r] of [
+          [0.039, 0.266],
+          [0.18, 0.295],
+          [0.456, 0.296],
+          [0.598, 0.267],
+        ]) {
+          shape(o, 'cyl', 0, h, 0, r * 2, 0.044, r * 2, 0x46434a);
+          shape(o, 'cyl', 0, h + 0.016, 0, r * 2 + 0.004, 0.008, r * 2 + 0.004, 0x8a8180);
+        }
+        for (let i = 0; i < 12; i++) {
+          let a = (i * TAU) / 12;
+          for (let [h, r, len, slant] of [
+            [0.083, 0.255, 0.149, 0.27],
+            [0.319, 0.289, 0.292, 0],
+            [0.548, 0.253, 0.135, -0.27],
+          ]) {
+            box(o, r * sin(a), h, r * cos(a), 0.009, len, 0.012, 0x4b281e, 'flat', slant, a);
+          }
+        }
+        shape(o, 'cyl', -0.093, 0.639, 0.058, 0.067, 0.021, 0.067, leather);
+        if (oil) for (let s of [-1, 1]) shape(o, 'gem', 0, 0.317, s * 0.288, 0.112, 0.216, 0.026, 0xff9917, '!lit');
       }
     }
     function treasure(o, a) {
@@ -2867,16 +3781,37 @@
       } else if (a.h != null)
         shape(o, 'rock', 0, 0, 0, 0.16, 0.16, 0.16, a.type === 'ice' ? 0x87edff : 0xffd349, '!lit');
       else if (a.to === 'up' || a.to === 'down') {
-        for (let j = 0; j < 7; j++)
-          box(o, 0.84 - 0.13 * j, 0.025 * (j + 1), 0, 0.136, 0.05 * (j + 1), 0.98, 0x897566);
-        for (let s of [-1, 1]) box(o, 0.05, 0.704, s * 0.478, 0.166, 1.43, 0.133, 0x81706a);
-        box(o, 0.045, 1.46, 0, 0.24, 0.14, 1.15, brass);
-        box(o, 0.03, 0.77, 0, 0.04, 1.19, 0.89, 0x130e18);
-        for (let z of [-1, 1])
-          box(o, 0.088, 0.85, z * 0.1, 0.024, 0.044, 0.284, 0xffcb71, '!lit', (a.to === 'up' ? 1 : -1) * z * 0.76);
+        o.rotation.y = a.rot;
+        for (let j = 0; j < 7; j++) {
+          const h = 0.039 * (j + 1);
+          box(o, 0, h * 0.5, 0.837 - j * 0.13, 0.926, h, 0.136, j % 2 ? 0x79675f : 0x736363);
+          box(o, 0, h - 0.008, 0.905 - j * 0.13, 0.922, 0.016, 0.018, 0xa38970);
+        }
+        for (const s of [-1, 1]) {
+          box(o, 0.435 * s, 0.253, 0.313, 0.068, 0.186, 0.39, 0x645352, 'flat', 0.284);
+          shape(o, 'hex', 0.437 * s, 0.382, 0.195, 0.112, 0.27, 0.112, 0x58464b);
+          shape(o, 'hex', 0.437 * s, 0.521, 0.195, 0.119, 0.039, 0.119, brass);
+          shape(o, 'gem', 0.437 * s, 0.59, 0.195, 0.071, 0.147, 0.071, 0xffc15b, '!lit');
+        }
+        const up = a.to === 'up' ? 1 : -1;
+        box(o, 0, 0.698, 0.034, 0.759, 0.92, 0.035, 0x0d0e18);
+        for (let j = 0; j < 6; j++) {
+          const w = 0.728 - j * 0.083;
+          box(
+            o,
+            0,
+            0.565 + up * (j - 2.5) * 0.084,
+            0.055,
+            w,
+            0.054,
+            0.009,
+            new T.Color(0x584849).multiplyScalar(1 - j * 0.121),
+          );
+        }
+        for (let s of [-1, 1])
+          box(o, s * 0.081, 0.948, 0.076, 0.212, 0.025, 0.02, 0xffc876, '!lit', 0, 0, -s * up * 0.669);
       } else if (a.type === 'gate' || a.open != null) {
-        gateModel(o, a);
-        if (a.open != null) o.rotation.y = d.tiles[index(a) + 1] ? PI / 2 : 0;
+        gateModel(o, a, d);
       }
     }
     function drawWorld() {
@@ -2910,13 +3845,14 @@
           displayObject(o, a, d);
           bake(o);
         }
+        const placement = a.type === 'gate' || a.open != null ? doorPose(a, d) : a;
         o.position.set(
-          a.x,
+          placement.x,
           (a.type === 'gate' || a.h != null ? ground(d, a.x, a.y) : floorAt(a.x, a.y)) +
             (a.base || 0) +
             (a.h ?? 0) +
             (a.open || 0) * 1.5,
-          a.y,
+          placement.y,
         );
         o.visible = dist(p, a) < (d.heights ? 36 : 16);
         if (!o.visible) continue;
@@ -2999,23 +3935,12 @@
       }
 
       if (kind === 3) {
-        box(0, 0, 128, 128, '#1b1416');
-        for (let i = 0; i < 8; i++) {
-          box(3 + i * 15, 2, 14, 124, i % 2 ? '#8f512c' : '#a96734');
-          for (let k = 0; k < 16; k++) box(3 + i * 15 + n(14), n(100), 1, n(40), '#4a1b1844');
-        }
-        for (let y of [8, 31, 86, 111]) {
-          box(0, y, 128, 9, '#292632');
-          box(0, y, 128, 2, '#817876');
-          for (let x = 6; x < 128; x += 15) box(x, y + 3, 3, 3, '#b4a07c');
-        }
-        box(49, 45, 30, 31, '#362931');
-        box(51, 47, 26, 26, '#d7a646');
-        box(59, 51, 10, 9, '#26171a');
-        box(62, 59, 4, 10, '#26171a');
-      }
-
-      if (!world().rooms) {
+        box(0, 0, 128, 128, '#f1e0cf');
+        for (let i = 0; i < 115; i++) box(n(128), n(111), n(5) + 1, n(56), '#58302a40');
+        box(0, 0, 5, 128, '#593724');
+        box(6, 0, 4, 128, '#ffe9be');
+        box(123, 0, 5, 128, '#321a17');
+      } else if (!world().rooms) {
         box(0, 0, 128, 128, '#22161a');
         if (kind === 0 || kind === 4 || kind === 5) {
           for (let j = 0; j < 3; j++) {
@@ -3630,10 +4555,10 @@
     }
 
     function propArt(type) {
-      let c = sheet(type === 'table' ? 570 : type === 'gate' ? 260 : 320, 320),
+      let c = sheet(320, 320),
         t = c.getContext('2d');
       t.scale(2, 2);
-      let { P, L, B, E, G, R } = brushes(t),
+      let { P, L, B, E, G } = brushes(t),
         r = random(47),
         ink = '#1c1219',
         gold = '#e5b05c',
@@ -3655,52 +4580,7 @@
         B(x, y, w, 1, '#deb778');
         for (let u = x + 6; u < x + w; u += 19) E(u, y + 4, 1.7, 1.7, gold);
       }
-      if (type === 'gate') {
-        P(ink, 'M1 159V54Q67 -44 129 54V159Z');
-        P('#705239', 'M8 159V56Q65 -31 122 56V159Z');
-        t.save();
-        t.clip(new Path2D('M8 159V56Q65 -31 122 56V159Z'));
-        planks(15, 14, 101, 146, 10);
-        for (let y of [59, 121, 143]) band(15, y, 100);
-        B(36, 69, 56, 28, ink);
-        for (let x = 39; x < 91; x += 7) B(x, 72, 5, 21, gold);
-        E(95, 109, 7, 7, null, gold, 2);
-        t.restore();
-        for (let i = 0; i < 15; i++) {
-          t.save();
-          t.translate(65, 65);
-          t.rotate(i * 0.211 - 1.47);
-          P(steel, 'M-6 -63H6L5 -47H-5Z', ink);
-          t.restore();
-        }
-      } else if (type === 'table') {
-        planks(20, 103, 23, 56, 2);
-        planks(236, 103, 23, 56, 2);
-        P('#955431', 'M1 99L24 68 261 68 284 99Z', ink, 3);
-        B(1, 99, 283, 20, wood);
-        B(1, 99, 283, 3, '#c68642');
-        for (let i = 0; i < 72; i++) B(8 + r() * 251, 100 + r() * 17, r() * 20, 1, '#25131a50');
-        P('#6f2124', 'M135 70H205L216 99 214 149 148 140 148 97Z', '#de9855');
-        for (let i = 0; i < 6; i++) {
-          let x = 79 + r() * 56,
-            y = 85 + r() * 9;
-          E(x, y, 14, 7, G(x, y - 6, x, y + 7, '#edbd74', '#a25b27', '#381d13'), ink);
-          for (let j = 0; j < 3; j++) L('#ffcf89', 1, 'M' + (x - 7 + j * 5) + ' ' + (y - 5) + 'l3 5');
-        }
-        for (let x of [39, 142, 213]) {
-          let y = 83 + r() * 10;
-          B(x, y - 20, 20, 20, G(x, y, x + 20, y, '#291825', '#977854', '#402020'));
-          B(x + 3, y - 19, 1, 16, gold);
-          B(x, y - 21, 20, 2, gold);
-          E(x + 20, y - 12, 7, 6, null, gold, 2);
-        }
-        for (let x of [53, 170, 232]) {
-          let y = 52 + r() * 12;
-          B(x, y, 7, 86 - y, '#f8cf90');
-          P('#fff3bf', 'M' + x + ' ' + y + 'q-2 -4 5 -16q6 10 2 16Z');
-          E(x + 4, y - 6, 43, 43, R(x + 4, y - 6, 43, '#ff9b288c'));
-        }
-      } else if (type === 'crate') {
+      if (type === 'crate') {
         planks(6, 11, 148, 143, 8);
         for (let [x, y, a, b] of [
           [7, 19, 152, 19],
@@ -3716,22 +4596,12 @@
           E(x, y, 3, 3, ink);
           E(a, b, 3, 3, ink);
         }
-      } else if (type === 'barrel' || type === 'oil') {
-        t.save();
-        P(wood, 'M24 13H136Q155 85 136 148Q80 166 24 148Q4 84 24 13');
-        t.clip(new Path2D('M24 13H136Q155 85 136 148Q80 166 24 148Q4 84 24 13'));
-        planks(9, 12, 143, 147, 10);
-        if (type === 'oil') B(0, 0, 160, 160, '#bd121d88');
-        for (let y of [19, 45, 106, 135]) band(8, y, 145);
-        t.restore();
-        E(80, 13, 56, 10, '#542d21', gold, 1.5);
-        if (type === 'oil') P(gold, 'M80 53Q111 96 81 99Q47 100 80 53');
       } else {
         B(10, 52, 140, 98, steel);
         B(24, 70, 112, 62, '#312b32');
         band(5, 137, 150);
         B(4, 44, 152, 18, steel);
-        B(14, 32, 132, 13, type === 'tomb' ? '#817a71' : ink);
+        B(14, 32, 132, 13, '#817a71');
         P(gold, 'M80 65L86 91 116 96 86 103 80 136 74 103 44 96 74 91Z');
       }
       grain(t, r, 29);
@@ -4271,8 +5141,8 @@
       let model = group(set);
       figure(model, npc);
       bake(model);
-      lens.position.set(0.13, 0.88, 0.68);
-      lens.lookAt(0, 0.835, 0);
+      lens.position.set(0.094, 0.888, 0.61);
+      lens.lookAt(0, 0.842, 0);
       set.background = new T.Color(0x392c2b);
       let l = new T.DirectionalLight(0xffe6be, 1.2);
       l.position.set(-1, 1, 2);
@@ -4833,6 +5703,10 @@
       let a = read();
       if (!a) return false;
       S = a.state;
+      // Перенос старого центрального спуска без перегенерации посещённых этажей.
+      const stair = S.dungeon.gates[0];
+      if (stair.x % 1 === 0.5 && stair.y % 1 === 0.5) Object.assign(stair, stairLanding(S.dungeon));
+      S.inn.exit.x = S.hut.exit.x = 20.994;
       S.player.pitch ??= 0;
       S.player.hasKey = S.player.keysFound[S.floor] || false;
       fx.particles = fx.hitstop = fx.shake = 0;
