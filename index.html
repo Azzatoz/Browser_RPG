@@ -447,27 +447,30 @@
           sight: 7,
           hearing: 3,
           bleeds: false,
+          evasion: 5,
           patrol: true,
           facing: 0,
         },
       },
       WEAPONS = {
-        bow: { name: 'Лук', wind: 0.5, damage: 24, delay: 0.32, speed: 11 },
-        mace: { name: 'Булава и щит', wind: 0.35, reach: 1.55, damage: 34, delay: 0.47, push: 0.73, cone: 0.68 },
-        dagger: { name: 'Кинжал', wind: 0.08, reach: 1.14, damage: 14, delay: 0.21, push: 0.07, cone: 0.58 },
-        sword: { name: 'Меч', wind: 0.15, reach: 1.64, damage: 22, delay: 0.35, push: 0.16, cone: 0.61 },
+        bow: { name: 'Лук', skill: 'marksman', wind: 0.5, damage: 24, delay: 0.32, speed: 11 },
+        mace: { name: 'Булава и щит', skill: 'blunt', wind: 0.35, reach: 1.55, damage: 34, delay: 0.47, push: 0.73, cone: 0.68 },
+        dagger: { name: 'Кинжал', skill: 'shortblade', wind: 0.08, reach: 1.14, damage: 14, delay: 0.21, push: 0.07, cone: 0.58 },
+        sword: { name: 'Меч', skill: 'longblade', wind: 0.15, reach: 1.64, damage: 22, delay: 0.35, push: 0.16, cone: 0.61 },
       },
       SPELLS = {
         ice: { name: 'Ледяной снаряд', cost: 14, speed: 7, damage: 24, slow: 2.5 },
         light: { name: 'Свет', cost: 16, heal: 20, damage: 12, undead: 42 },
         fire: { name: 'Огненный шар', cost: 19, speed: 6, damage: 39, radius: 1.65 },
       },
+      // Классы: здоровье, атрибуты и стартовые навыки. Прежние sword/speed/mana выводятся из них:
+      // множитель оружия = 0.5 + навык/100, скорость = быстрота/16, магия = интеллект×2.
       CLASSES = {
         trick: {
           name: 'Плут',
           hp: 92,
-          speed: 3.18,
-          sword: 0.8,
+          attr: { str: 35, int: 30, wil: 35, agi: 60, spd: 51, end: 35, luck: 50 },
+          skills: { shortblade: 50, longblade: 30, marksman: 50, sneak: 55, lightarmor: 30, block: 15 },
           haste: 0.8,
           crit: 0.18,
           stealth: true,
@@ -476,43 +479,43 @@
         rogue: {
           name: 'Разбойник',
           hp: 108,
-          speed: 2.6,
-          sword: 1,
+          attr: { str: 50, int: 30, wil: 40, agi: 45, spd: 42, end: 50, luck: 40 },
+          skills: { blunt: 50, shortblade: 50, block: 45, sneak: 45, lightarmor: 35 },
           stealth: true,
           bar: ['mace', 'dagger', 'tonic', null, null, null],
         },
         ice: {
           name: 'Ледяной маг',
           hp: 80,
-          speed: 2.55,
-          mana: 128,
+          attr: { str: 30, int: 64, wil: 55, agi: 40, spd: 41, end: 35, luck: 45 },
+          skills: { destruction: 60, shortblade: 50, restoration: 25 },
+          magic: true,
           regen: 7,
-          sword: 1,
           bar: ['dagger', 'ice', 'tonic', 'mana', null, null],
         },
         paladin: {
           name: 'Паладин',
           hp: 112,
-          speed: 2.5,
-          mana: 75,
+          attr: { str: 50, int: 38, wil: 50, agi: 40, spd: 40, end: 50, luck: 40 },
+          skills: { longblade: 50, restoration: 55, block: 35, lightarmor: 35 },
+          magic: true,
           regen: 3,
-          sword: 1,
           bar: ['sword', 'light', 'tonic', 'mana', null, null],
         },
         fire: {
           name: 'Огненный маг',
           hp: 76,
-          speed: 2.55,
-          mana: 120,
+          attr: { str: 30, int: 60, wil: 55, agi: 40, spd: 41, end: 35, luck: 45 },
+          skills: { destruction: 60, shortblade: 50, restoration: 20 },
+          magic: true,
           regen: 5,
-          sword: 1,
           bar: ['dagger', 'fire', 'tonic', 'mana', null, null],
         },
         warrior: {
           name: 'Воин',
           hp: 140,
-          speed: 2.55,
-          sword: 1.25,
+          attr: { str: 55, int: 30, wil: 40, agi: 45, spd: 41, end: 55, luck: 40 },
+          skills: { longblade: 75, blunt: 35, block: 30, lightarmor: 40, shortblade: 25, marksman: 20 },
           rageHit: 8,
           ragePain: 12,
           rageDecay: 3,
@@ -523,6 +526,20 @@
           bar: ['sword', 'rage', 'tonic', null, null, null],
         },
       },
+      SKILLS = {
+        longblade: 'Длинные клинки',
+        blunt: 'Тупое оружие',
+        shortblade: 'Короткие клинки',
+        marksman: 'Стрельба',
+        destruction: 'Разрушение',
+        restoration: 'Восстановление',
+        sneak: 'Скрытность',
+        block: 'Блок',
+        lightarmor: 'Лёгкая броня',
+      },
+      ATTRS = { str: 'Сила', int: 'Интеллект', wil: 'Сила воли', agi: 'Ловкость', spd: 'Скорость', end: 'Выносливость', luck: 'Удача' },
+      // Запас сил: цена действий и восстановление в секунду
+      FATIGUE = { sprint: 20, jump: 10, quick: 4, heavy: 12, cast: 5, block: 6, rest: 10, walk: 5 },
       ITEMS = {
         mana: 'Зелье маны',
         helm: 'Шлем',
@@ -1129,6 +1146,11 @@
           pitch: 0,
           cls,
           ...c,
+          attr: { ...c.attr },
+          skills: Object.fromEntries(Object.keys(SKILLS).map((k) => [k, c.skills[k] || 15])),
+          xp: {},
+          speed: c.attr.spd / 16,
+          mana: c.magic ? c.attr.int * 2 : 0,
           max: c.hp,
           coins: 24,
           bag: [],
@@ -1144,17 +1166,18 @@
           cd: 0,
           hurt: 0,
           combat: 0,
-          mp: c.mana || 0,
+          mp: c.magic ? c.attr.int * 2 : 0,
           stride: 0,
           moving: false,
           z: 0,
           vz: 0,
           grounded: true,
-          fat: 100,
-          maxFat: 100,
+          fat: c.attr.str + c.attr.wil + c.attr.agi + c.attr.end,
+          maxFat: c.attr.str + c.attr.wil + c.attr.agi + c.attr.end,
         },
         note: '',
         until: 0,
+        log: [],
       };
       Object.assign(S.player, S.inn.start);
       keys = {};
@@ -1224,7 +1247,11 @@
       let p = S.player;
       if (p.hp <= 0) return;
       n *= 1 - p.armor / 100;
-      if (p.guard) n *= 0.3;
+      if (p.guard) n *= clamp(0.55 - p.skills.block / 200, 0.1, 0.5);
+      if (Object.keys(p.equipped).length) {
+        n *= 1.15 - p.skills.lightarmor / 300;
+        train('lightarmor', 0.5);
+      }
       if (p.fury > 0) n *= p.protection;
       p.hp = Math.max(0, p.hp - n);
       p.hurt = 0.32;
@@ -1248,10 +1275,49 @@
       event(e.bleeds ? 'blood' : e.hp ? 'bone' : 'death', e);
     }
 
+    // Формулы в духе TES III. Шанс = (навык + ловкость/5 + удача/10) × (0.75 + 0.5 × запас/макс) − уклонение.
+    // Для заклинаний вместо ловкости сила воли, минус стоимость. При пустом запасе сил шанс ещё ×0.5.
+    function chance(skill, minus = 0, spell = false) {
+      let p = S.player,
+        a = p.attr,
+        f = p.fat / p.maxFat;
+      return ((p.skills[skill] + (spell ? a.wil : a.agi) / 5 + a.luck / 10) * (0.75 + 0.5 * f) - minus) * (p.fat <= 0 ? 0.5 : 1);
+    }
+    function succeed(skill, minus, spell) {
+      return roll() * 100 < chance(skill, minus, spell);
+    }
+    function train(skill, n = 1) {
+      let p = S.player;
+      p.xp[skill] = (p.xp[skill] || 0) + n;
+      let need = 2 + Math.floor(p.skills[skill] / 25);
+      while (p.xp[skill] >= need && p.skills[skill] < 100) {
+        p.xp[skill] -= need;
+        p.skills[skill]++;
+        note('Навык «' + SKILLS[skill] + '» повышен до ' + p.skills[skill]);
+        need = 2 + Math.floor(p.skills[skill] / 25);
+      }
+    }
+    function tire(n) {
+      let p = S.player;
+      p.fat = Math.max(0, p.fat - n);
+      p.rested = 0.8;
+    }
+    function journal(msg) {
+      (S.log ??= []).push(msg);
+      if (S.log.length > 30) S.log.shift();
+    }
+    function miss(what) {
+      event('miss');
+      note('Промах');
+      journal(what);
+    }
     function physical(e, id) {
       let p = S.player,
-        n = damage(id) * (id === 'sword' ? p.sword : 1) * (p.fury ? p.boost : 1);
-      if (p.stealth && (e.alert <= 0 || Math.abs(wrap(angle(e, p) - e.facing)) > (PI * 110) / 180)) n *= 2;
+        n = damage(id) * (0.5 + p.skills[WEAPONS[id].skill] / 100) * (p.fury ? p.boost : 1);
+      if (p.stealth && (e.alert <= 0 || Math.abs(wrap(angle(e, p) - e.facing)) > (PI * 110) / 180)) {
+        n *= 2;
+        train('sneak');
+      }
       if (p.crit && roll() < p.crit) {
         n *= 1.5;
         note('Критический удар');
@@ -1317,6 +1383,9 @@
       }
       p.mp -= s.cost;
       p.cd = 0.57;
+      tire(FATIGUE.cast);
+      if (!succeed('destruction', s.cost, true)) return miss(s.name + ' · заклинание не удалось');
+      train('destruction');
       event(id === 'ice' ? 'ice' : 'roar');
       launch(id, s.speed);
     }
@@ -1327,7 +1396,7 @@
       S.bolts.push({
         x: p.x,
         y: p.y,
-        h: 0.65,
+        h: (p.z || 0) + EYE,
         type,
         dx: cos(p.yaw) * v,
         dy: sin(p.yaw) * v,
@@ -1340,12 +1409,21 @@
         for (let j = 0; j < 3; j++) {
           let next = { x: b.x + (b.dx * DT) / 3, y: b.y + (b.dy * DT) / 3 };
           next.h = (b.h ?? 0.65) + ((b.dh || 0) * DT) / 3;
-          let wall = next.h <= 0 || next.h >= 1.38 || solid(d, index(next)),
-            o = d.props.find((a) => !a.broken && next.h < 0.69 && dist(a, next) < 0.34),
-            e = d.enemies.find((a) => a.hp > 0 && next.h <= 1.01 && dist(a, next) < 0.31);
+          let base = d.base || 0,
+            wall = solid(d, index(next)) || next.h <= groundIn(d, next.x, next.y) || next.h >= ceilAt(d, index(next)),
+            o = d.props.find((a) => !a.broken && a.type !== 'table' && next.h < base + 0.69 && dist(a, next) < (a.r ?? 0.34)),
+            e = d.enemies.find((a) => a.hp > 0 && next.h <= base + 1.1 && dist(a, next) < 0.31);
           if (wall || o || e) {
             if (b.type === 'arrow') {
-              if (e) hit(e, physical(e, 'bow') * (b.power || 1), 0.12);
+              if (e && b.miss) {
+                miss('Стрела прошла мимо');
+                b.miss = false;
+                continue;
+              }
+              if (e) {
+                hit(e, physical(e, 'bow') * (b.power || 1), 0.12);
+                train('marksman');
+              }
               else {
                 (d.stuck ??= []).push({ ...b });
                 event('wood', b);
@@ -1402,17 +1480,23 @@
         p.strike = 0.22;
         p.strikeId = a.id;
         p.power = 1 + (HEAVY.mult - 1) * power;
+        tire(FATIGUE.quick + (FATIGUE.heavy - FATIGUE.quick) * power);
         if (a.id === 'bow') {
           p.arrows--;
           launch('arrow', w.speed * (1 + 0.4 * power));
           S.bolts.at(-1).power = p.power;
+          S.bolts.at(-1).miss = !succeed('marksman', ENEMIES.skeleton.evasion);
           event('arrow');
           return;
         }
         let e = target(w.reach, w.cone, true);
         event('swing');
-        if (e && e.hp) hit(e, physical(e, a.id) * p.power, w.push * p.power);
-        else if (e) smash(e);
+        if (e && e.hp) {
+          if (succeed(w.skill, e.evasion)) {
+            hit(e, physical(e, a.id) * p.power, w.push * p.power);
+            train(w.skill);
+          } else miss(w.name + ' · промах по скелету');
+        } else if (e) smash(e);
         return;
       }
       if (p.cd > 1e-8 || !(keys.Mouse0 || keys.Mouse2) || !id) return;
@@ -1420,6 +1504,13 @@
       if (id === 'light') {
         let s = SPELLS.light;
         if (p.mp < s.cost) return note('Недостаточно маны');
+        if (!succeed('restoration', s.cost, true)) {
+          p.mp -= s.cost;
+          p.cd = 0.62;
+          tire(FATIGUE.cast);
+          return miss('Свет · заклинание не удалось');
+        }
+        train('restoration');
         if (keys.Mouse2) {
           let e = target(4, 0.48);
           if (!e) return;
@@ -1474,6 +1565,8 @@
           e.state = 'recover';
           e.timer = e.recover;
           event('block', e);
+          tire(FATIGUE.block);
+          train('block');
           return;
         }
         if (e.timer <= 1e-8) {
@@ -1494,7 +1587,7 @@
       if ((e.state === 'hit' || e.state === 'recover') && e.timer > 0) return;
       let facing = angle(e, p),
         see = dis <= e.sight * (p.sneak ? 0.5 : 1) && Math.abs(wrap(facing - e.facing)) < (PI * 50) / 180,
-        hear = p.moving && dis < (p.sneak ? 1 : e.hearing) * (p.equipped.cloak ? 0.8 : 1);
+        hear = p.moving && dis < (p.sneak ? 1.4 - p.skills.sneak / 100 : e.hearing) * (p.equipped.cloak ? 0.8 : 1);
       if ((see || hear) && clear(e, p)) e.alert = 6;
       e.alert -= DT;
       if (e.alert > 0 && e.state === 'patrol') {
@@ -1578,6 +1671,12 @@
       move(p, (f * cos(p.yaw) - s * sin(p.yaw)) * v, (f * sin(p.yaw) + s * cos(p.yaw)) * v);
       let drift = Math.hypot(x - p.x, y - p.y);
       p.moving = drift > 0.0001;
+      // Запас сил: спринт тратит, покой восстанавливает (после паузы rested)
+      p.rested = Math.max(0, (p.rested || 0) - DT);
+      if (p.sprint && p.moving) tire(FATIGUE.sprint * DT);
+      else if (!p.rested && !p.swing) p.fat = Math.min(p.maxFat, p.fat + (p.moving ? FATIGUE.walk : FATIGUE.rest + p.attr.end / 10) * DT);
+      if (p.sneak && p.moving && S.location === 'crypt' && world().enemies.some((e) => e.hp > 0 && e.alert <= 0 && dist(e, p) < 6))
+        train('sneak', DT / 4);
       let stride = p.stride;
       p.stride += drift * 4.2;
       if (Math.floor(p.stride / PI) !== Math.floor(stride / PI)) event('step');
@@ -1585,7 +1684,8 @@
       // Вертикаль: прыжок, гравитация, высота пола
       if (keys.Space) {
         keys.Space = false;
-        if (p.grounded) {
+        if (p.grounded && p.fat >= FATIGUE.jump) {
+          tire(FATIGUE.jump);
           p.vz = 4.3;
           p.grounded = false;
           event('step');
@@ -3079,6 +3179,7 @@
       step: [112, 43, 0.105],
       drink: [369, 560, 0.18],
       roar: [91, 32, 0.54],
+      miss: [620, 140, 0.16],
     };
     function unlock() {
       if (!audio) audio = new AudioContext();
@@ -3236,24 +3337,21 @@
         x = w / 2,
         gold = '#e2bc7d',
         ivory = '#f2e7d4';
-      for (let i = 0; i < 2; i++) {
+      if (p.stealth) text(p.sneak ? 'Бесшумный шаг' : 'C  ·  Красться', 42, h - 134, 14, '#adc4ba', 'left', 'Arial');
+      for (let i of p.stealth ? [0, 2] : [0, 1, 2]) {
         let u = 42,
-          v = h - 77 + i * 39;
-        if (i && p.stealth) {
-          text(p.sneak ? 'Бесшумный шаг' : 'C  ·  Красться', u, v - 4, 14, '#adc4ba', 'left', 'Arial');
-          continue;
-        }
-        let n = i ? (p.mana ? p.mp : p.rage) : p.hp,
-          m = i ? p.mana || 100 : p.max;
-        text(i ? (p.mana ? 'Мана' : 'Ярость') : 'Здоровье', u, v - 13, 14, ivory, 'left', 'Arial');
-        text(Math.ceil(n) + ' / ' + m, u + 207, v - 13, 14, ivory, 'right', 'Arial');
+          v = h - 98 + (p.stealth && i ? 1 : i) * 32;
+        let n = i === 2 ? p.fat : i ? (p.mana ? p.mp : p.rage) : p.hp,
+          m = i === 2 ? p.maxFat : i ? p.mana || 100 : p.max;
+        text(i === 2 ? 'Запас сил' : i ? (p.mana ? 'Магия' : 'Ярость') : 'Здоровье', u, v - 12, 14, ivory, 'left', 'Arial');
+        text(Math.ceil(n) + ' / ' + m, u + 207, v - 12, 14, ivory, 'right', 'Arial');
         B(u, v, 210, 7, '#171b20');
         B(
           u,
           v,
           (210 * n) / m,
           7,
-          i ? (p.mana ? '#4298bb' : '#d89640') : p.hp < p.max * 0.28 && sin(S.time * 9) > 0 ? '#ff7463' : '#b84033',
+          i === 2 ? (p.fat < 0.15 * p.maxFat && sin(S.time * 9) > 0 ? '#c8e070' : '#4f9a4a') : i ? (p.mana ? '#4298bb' : '#d89640') : p.hp < p.max * 0.28 && sin(S.time * 9) > 0 ? '#ff7463' : '#b84033',
         );
         B(u, v, (210 * n) / m, 1, '#ffe9b782');
         P(gold, 'M36 ' + (v + 4) + 'l-5 -5 -5 5 5 5Z');
@@ -3377,6 +3475,7 @@
         hero.hp,
         Math.ceil(hero.mp),
         Math.ceil(hero.rage),
+        Math.ceil(hero.fat),
         hero.guard,
         hero.sneak,
         hero.hasKey,
@@ -3799,6 +3898,37 @@
         };
       });
     }
+    // Экран персонажа (J): атрибуты, навыки с прогрессом, журнал промахов и тем.
+    function skillsView() {
+      let p = S.player,
+        row = (name, v, f) =>
+          '<div style="display:flex;gap:10px;align-items:center;font:14px Arial;margin:3px 0"><span style="flex:1">' +
+          name +
+          '</span><b style="width:30px;text-align:right">' +
+          v +
+          '</b><span style="width:120px;height:6px;background:#171b20;display:block"><i style="display:block;height:6px;width:' +
+          Math.round(f * 100) +
+          '%;background:#c8a050"></i></span></div>';
+      dialog(
+        'skills',
+        p.name + ' · навыки',
+        '<div class="columns" style="text-align:left"><div><small>АТРИБУТЫ</small>' +
+          Object.entries(ATTRS)
+            .map(([k, n]) => row(n, p.attr[k], p.attr[k] / 100))
+            .join('') +
+          row('Запас сил', Math.ceil(p.fat) + '/' + p.maxFat, p.fat / p.maxFat) +
+          '</div><div><small>НАВЫКИ</small>' +
+          Object.entries(SKILLS)
+            .map(([k, n]) => row(n, p.skills[k], (p.xp[k] || 0) / (2 + Math.floor(p.skills[k] / 25))))
+            .join('') +
+          '</div></div><p class="note" style="text-align:left">Шанс попасть основным оружием сейчас: ' +
+          Math.round(chance(WEAPONS[p.bar.find((id) => WEAPONS[id]) || 'sword'].skill, ENEMIES.skeleton.evasion)) +
+          '%. Навыки растут от использования. Полоска — прогресс до следующего очка.</p><small>ЖУРНАЛ</small><p class="note" style="text-align:left">' +
+          (S.log || []).slice(-8).reverse().join('<br>') +
+          '</p><button onclick="closeDialog()">Вернуться · J</button>',
+      );
+      $('panel').className = 'large';
+    }
     function mapView() {
       let d = world(),
         p = S.player;
@@ -3848,7 +3978,7 @@
           ' · ' +
           S.dungeon.seed +
           '</p>' +
-          '<button onclick="closeDialog()">Продолжить</button><button onclick="this.textContent=save()?&quot;Сохранено&quot;:&quot;Ошибка записи&quot;">Сохранить</button><button onclick="load()">Загрузить</button><button onclick="newGame()">Новая игра</button><p>WASD — движение · мышь или стрелки — обзор<br>Home — выровнять взгляд<br>E — действие · ЛКМ / ПКМ — предмет<br>1–6 — пояс · I — вещи · Tab — карта<br>C — красться · Q — лечение · M — звук</p><label>Громкость<input type=range min=0 max=1 step=.01 value="' +
+          '<button onclick="closeDialog()">Продолжить</button><button onclick="this.textContent=save()?&quot;Сохранено&quot;:&quot;Ошибка записи&quot;">Сохранить</button><button onclick="load()">Загрузить</button><button onclick="newGame()">Новая игра</button><p>WASD — движение · мышь или стрелки — обзор<br>Home — выровнять взгляд<br>E — действие · ЛКМ / ПКМ — предмет<br>1–6 — пояс · I — вещи · Tab — карта<br>C — красться · Q — лечение · M — звук<br>Space — прыжок · Shift — бег · J — навыки<br>ЛКМ клик — быстрый удар · удержание — сильный</p><label>Громкость<input type=range min=0 max=1 step=.01 value="' +
           volume +
           '" oninput="volume=+this.value"></label>',
       );
@@ -3878,6 +4008,11 @@
       if (k === 'KeyI' && (!overlay || overlay === 'bag')) {
         if (overlay) closeDialog();
         else inventory();
+        return;
+      }
+      if (k === 'KeyJ' && (!overlay || overlay === 'skills')) {
+        if (overlay) closeDialog();
+        else skillsView();
         return;
       }
       if (k === 'Tab' && (!overlay || overlay === 'map')) {
@@ -3941,6 +4076,15 @@
       render3d();
       if (!['new', 'start'].includes(overlay)) drawHUD();
     }
+    let times = [];
+    function fpsAvg() {
+      return times.length > 1 ? +(((times.length - 1) * 1000) / (times.at(-1) - times[0])).toFixed(1) : 0;
+    }
+    function lastTextures() {
+      let list = [];
+      stage.traverse((m) => m.material?.map && list.push(m.material.map));
+      return list;
+    }
     function loop(now) {
       let dt = Math.min(0.25, (now - last) / 1000);
       last = now;
@@ -3952,6 +4096,8 @@
           acc -= DT;
           if (events.some((e) => ['talk', 'fallen', 'save'].includes(e.type))) break;
         }
+        times.push(now);
+        while (times.length && now - times[0] > 5000) times.shift();
         elapsed += dt;
         frames++;
         if (elapsed >= 1) {
@@ -4048,6 +4194,24 @@
         }
         closeDialog();
       },
+      fps() {
+        return fpsAvg();
+      },
+      info() {
+        return {
+          calls,
+          triangles: renderer.info.render.triangles,
+          geometries: renderer.info.memory.geometries,
+          textures: renderer.info.memory.textures,
+          fog: stage.fog?.constructor.name,
+          fogDensity: stage.fog?.density,
+          nearest: [...new Set(Object.values(texCache).concat(lastTextures()).map((t) => t.magFilter === THREE.NearestFilter && t.minFilter === THREE.NearestFilter))],
+        };
+      },
+      skill(name) {
+        return name ? S.player.skills[name] : S.player.skills;
+      },
+      chance,
       freeze(v = true) {
         manual = v;
         keys = {};
