@@ -557,6 +557,7 @@
         oil: 'Масляная бочка',
         crate: 'Ящик',
         tomb: 'Саркофаг',
+        chest: 'Сундук',
       },
       QUESTS = {
         relic: {
@@ -718,10 +719,154 @@
         visited: {},
         palette: 2,
         kind: 'inn',
-        exit: { x: 20.55, y: 13.5, type: 'gate' },
+        exit: { x: 20.55, y: 13.5, type: 'gate', to: 'world' },
       };
     }
 
+    // Открытая местность: пепельный дол с поселением и входом в склеп. Всё определяется seed.
+    const TOWN = { x: 30, y: 34 },
+      CRYPT_DOOR = { x: 30.5, y: 11.05 },
+      HOUSES = [
+        { to: 'inn', x: 21, y: 31, w: 7, h: 5, door: 24 },
+        { to: 'house1', x: 32, y: 31, w: 4, h: 4, door: 33 },
+        { to: 'house2', x: 28, y: 40, w: 4, h: 4, door: 29 },
+      ];
+    function overworld(seed) {
+      let r = random(seed + 911),
+        tiles = Array(N * N).fill(0),
+        lattice = (step) => {
+          let g = Array.from({ length: (N / step + 2) ** 2 }, () => r());
+          return (x, y) => {
+            let a = x / step,
+              b = y / step,
+              i = Math.floor(a),
+              j = Math.floor(b),
+              u = a - i,
+              v = b - j,
+              w = N / step + 2,
+              s = (t) => t * t * (3 - 2 * t);
+            u = s(u);
+            v = s(v);
+            return (g[i + j * w] * (1 - u) + g[i + 1 + j * w] * u) * (1 - v) + (g[i + (j + 1) * w] * (1 - u) + g[i + 1 + (j + 1) * w] * u) * v;
+          };
+        },
+        big = lattice(15),
+        mid = lattice(6),
+        small = lattice(2.5),
+        terrain = [];
+      for (let y = 0; y <= N; y++)
+        for (let x = 0; x <= N; x++) {
+          let h = big(x, y) * 4.2 + mid(x, y) * 1.4 + small(x, y) * 0.3,
+            town = clamp((Math.hypot(x - TOWN.x, y - TOWN.y) - 9) / 6, 0, 1),
+            crypt = clamp((Math.hypot(x - 30.5, y - 11) - 3) / 4, 0, 1),
+            path = clamp((Math.abs(x - 30.5) - 1.5) / 3, 0, 1) * (y > 11 && y < 30 ? 1 : 0) + (y > 11 && y < 30 ? 0 : 1),
+            edge = Math.min(x, y, N - x, N - y);
+          h = h * Math.min(town, crypt, path) + 1.4 * (1 - Math.min(town, crypt, path));
+          if (edge < 4) h += (4 - edge) * 1.3;
+          terrain.push(Math.round(h * 100) / 100);
+        }
+      for (let y = 1; y < N - 1; y++) for (let x = 1; x < N - 1; x++) tiles[cell(x, y)] = 1;
+      let portals = [],
+        props = [],
+        lights = [],
+        npcs = [],
+        busy = (x, y, m) =>
+          Math.hypot(x - TOWN.x, y - TOWN.y) < 12 ||
+          Math.hypot(x - 30.5, y - 10) < 5 ||
+          (Math.abs(x - 30.5) < 2.5 && y > 10 && y < 30) ||
+          props.some((a) => Math.hypot(a.x - x, a.y - y) < m);
+      for (let a of HOUSES) {
+        for (let y = a.y; y < a.y + a.h; y++) for (let x = a.x; x < a.x + a.w; x++) tiles[cell(x, y)] = 0;
+        portals.push({ x: a.door + 0.5, y: a.y + a.h + 0.05, type: 'gate', to: a.to, out: { x: a.door + 0.5, y: a.y + a.h + 0.75, yaw: PI / 2 } });
+        lights.push({ x: a.door + 1.3, y: a.y + a.h + 0.15, phase: a.x });
+      }
+      for (let y = 8; y <= 10; y++) for (let x = 28; x <= 32; x++) tiles[cell(x, y)] = 0;
+      portals.push({ x: CRYPT_DOOR.x, y: CRYPT_DOOR.y, type: 'gate', to: 'crypt', out: { x: 30.5, y: 11.8, yaw: PI / 2 } });
+      lights.push({ x: 29.2, y: 11.2, phase: 1 }, { x: 31.8, y: 11.2, phase: 2 });
+      npcs.push({
+        x: 32.6,
+        y: 12.4,
+        type: 'npc',
+        guard: true,
+        name: 'Стражник ' + nameOf(r),
+        look: Math.floor(r() * 65535),
+        facing: PI / 2,
+        topics: ['гробница', 'работа', 'слухи', 'стража'],
+      });
+      for (let i = 0; i < 400 && props.length < 120; i++) {
+        let x = 3 + r() * (N - 6),
+          y = 3 + r() * (N - 6),
+          tree = r() < 0.55;
+        if (busy(x, y, tree ? 2.2 : 1.6)) continue;
+        let size = 0.7 + r() * 0.8;
+        props.push(tree ? { x, y, type: 'tree', r: 0.22 * size, size, roll: r() } : { x, y, type: 'rock', r: 0.42 * size, size, roll: r() });
+      }
+      return {
+        seed,
+        kind: 'world',
+        env: 'world',
+        title: 'Пепельный дол ' + nameOf(r) + 'а',
+        tiles,
+        terrain,
+        portals,
+        props,
+        lights,
+        npcs,
+        items: [],
+        doors: [],
+        enemies: [],
+        seen: {},
+        visited: {},
+        palette: 1,
+        start: portals[0].out,
+      };
+    }
+    // Дом поселения: один NPC с сундуком или пустой дом с сундуком.
+    function house(seed, n, d) {
+      let r = random(seed + n * 97),
+        tiles = Array(N * N).fill(0);
+      for (let y = 10; y <= 14; y++) for (let x = 10; x <= 15; x++) tiles[cell(x, y)] = 2;
+      let npcs =
+        n === 1
+          ? [
+              {
+                x: 11.5,
+                y: 11.5,
+                type: 'npc',
+                name: nameOf(r),
+                look: Math.floor(r() * 65535),
+                facing: PI / 4,
+                rumor: 'Скелеты в склепе ' + (d.wide ? 'бродят по широким залам — держись колонн.' : 'теснятся в узких проходах.'),
+                topics: ['слухи', 'гробница', 'трактир'],
+              },
+            ]
+          : [];
+      return {
+        seed: seed + n,
+        kind: 'inn',
+        env: 'house',
+        title: n === 1 ? 'Дом ' + npcs[0].name + 'а' : 'Заброшенный дом',
+        tiles,
+        lights: [
+          { x: 10.08, y: 12, phase: 1 },
+          { x: 15.92, y: 12, phase: 2 },
+        ],
+        npcs,
+        props: [
+          { x: 14.5, y: 10.55, type: 'chest', r: 0.3, roll: r(), loot: n === 1 ? 'tonic' : 'gold', broken: false },
+          { x: 12.8, y: 11, type: 'table' },
+        ],
+        items: [],
+        doors: [],
+        enemies: [],
+        seen: {},
+        visited: {},
+        palette: 2,
+        start: { x: 12.5, y: 14.2 },
+        startYaw: -PI / 2,
+        exit: { x: 12.5, y: 14.95, type: 'gate', to: 'world' },
+      };
+    }
     function generate(seed, level = 0) {
       for (let retry = 0; retry < 60; retry++) {
         const r = random(seed + retry * 14471),
@@ -843,7 +988,7 @@
         spokes.splice(ri(0, 3), 1);
         if (r() < 0.5) spokes.splice(ri(0, 2), 1);
         for (let i of spokes) link(i, 4);
-        d.exit = { x: rooms[0].x - 2.95, y: rooms[0].y + 0.5, type: 'gate' };
+        d.exit = { x: rooms[0].x - 2.95, y: rooms[0].y + 0.5, type: 'gate', to: 'world' };
         d.start = center(index(rooms[0]));
         let keyRoom = pick([2, 6]);
         for (let [i, type] of [
@@ -934,7 +1079,9 @@
       events = [],
       paused = false;
     function world() {
-      return S.location === 'inn' ? S.inn : S.dungeon;
+      if (S.location === 'crypt') return S.floor ? S.dungeon.upper : S.dungeon;
+      if (S.location === 'inn') return S.inn;
+      return S.places[S.location];
     }
 
     function solid(d, i) {
@@ -973,13 +1120,22 @@
     }
     function label(a) {
       if (a.type === 'npc') return (a.host ? 'Трактирщик · ' : '') + a.name;
-      if (a.type === 'gate') return S.location === 'inn' ? 'Спуститься в склеп' : 'Вернуться в трактир';
+      if (a.type === 'gate')
+        return {
+          crypt: 'Спуститься в склеп',
+          inn: 'Войти · трактир «' + LOCATIONS.inn + '»',
+          house1: 'Войти в дом',
+          house2: 'Войти в дом',
+          world: 'Выйти наружу',
+        }[a.to];
       return a.open != null
         ? a.locked && !S.player.hasKey
           ? 'Нужен золотой ключ'
           : 'Открыть дверь'
         : a.type === 'tomb'
           ? 'Открыть саркофаг'
+          : a.type === 'chest'
+            ? 'Открыть сундук'
           : a.name || ITEMS[a.type];
     }
 
@@ -1027,17 +1183,18 @@
       note(ITEMS[a.type] + (a.loot ? ' · ' + ITEMS[a.loot] : ' · пусто'));
     }
 
-    function travel() {
-      let inn = S.location === 'inn';
-      if (inn && !S.quest) return note('Сначала поговорите с трактирщиком');
-      S.location = inn ? 'crypt' : 'inn';
-      let p = S.player;
-      Object.assign(p, inn ? world().start : { x: 19.2, y: 13.5 }, {
-        pitch: 0,
-        yaw: inn ? 0 : PI,
-        swing: null,
-        cd: 0,
-      });
+    // Переход через портал: дверь дома, вход в склеп, выход наружу.
+    function travel(a) {
+      let p = S.player,
+        from = S.location;
+      if (a.to === 'crypt' && !S.quest) return note('Стражник: «Без поручения трактирщика не пущу»');
+      S.location = a.to;
+      S.floor = 0;
+      if (a.to === 'world') {
+        let gate = S.places.world.portals.find((o) => o.to === from);
+        Object.assign(p, gate.out, { pitch: 0 });
+      } else Object.assign(p, world().start, { yaw: world().startYaw ?? (a.to === 'crypt' ? 0 : PI), pitch: 0 });
+      Object.assign(p, { swing: null, cd: 0 });
       p.z = ground(p.x, p.y);
       p.vz = 0;
       S.bolts = [];
@@ -1045,13 +1202,14 @@
       events.push({ type: 'transition' });
       explore();
       event('save');
-      note(inn ? 'Выход за спиной · запомните лестницу' : 'Добро пожаловать в трактир');
+      note(world().title);
     }
     function accept() {
       if (S.quest === 3) {
         S.level++;
         S.dungeon = generate(S.seed + S.level, Math.min(12, S.level));
         S.inn = tavern(S.seed, S.dungeon);
+        S.floor = 0;
         S.player.hasKey = false;
         S.player.relic = false;
       }
@@ -1078,7 +1236,7 @@
         return;
       }
       if (a.type === 'gate') {
-        travel();
+        travel(a);
         return;
       }
       if (a.open != null) {
@@ -1088,7 +1246,7 @@
         return;
       }
       if (d.props.includes(a)) {
-        if (a.type !== 'tomb') return note('Разбейте оружием');
+        if (!['tomb', 'chest'].includes(a.type)) return note('Разбейте оружием');
         smash(a);
         if (a.ambush) {
           let e = skeleton({ x: a.x, y: a.y });
@@ -1132,6 +1290,8 @@
         dungeon,
         location: 'inn',
         inn: tavern(seed, dungeon),
+        places: { world: overworld(seed), house1: house(seed, 1, dungeon), house2: house(seed, 2, dungeon) },
+        floor: 0,
         quest: 0,
         level: 0,
         time: 0,
@@ -1200,7 +1360,13 @@
       return groundIn(world(), x, y);
     }
     function terrainAt(d, x, y) {
-      return 0;
+      let h = d.terrain,
+        i = clamp(Math.floor(x), 0, N - 1),
+        j = clamp(Math.floor(y), 0, N - 1),
+        u = clamp(x - i, 0, 1),
+        v = clamp(y - j, 0, 1),
+        k = i + j * (N + 1);
+      return (h[k] * (1 - u) + h[k + 1] * u) * (1 - v) + (h[k + N + 1] * (1 - u) + h[k + N + 2] * u) * v;
     }
     function blocked(x, y, r, who) {
       let d = world();
@@ -1333,7 +1499,7 @@
         if (
           a.hp <= 0 ||
           a.broken ||
-          ['tomb', 'table'].includes(a.type) ||
+          ['tomb', 'table', 'chest', 'tree', 'rock'].includes(a.type) ||
           dist(p, a) > near ||
           0.65 + Math.tan(p.pitch || 0) * dist(p, a) > (a.type === 'skeleton' ? 1.16 : 0.91) ||
           0.65 + Math.tan(p.pitch || 0) * dist(p, a) < -0.24 ||
@@ -2613,6 +2779,93 @@
       m.rotation.y = Math.atan2(-nx, -ny);
       group.add(m);
     }
+    // Улица: рельеф одним мешем с цветами вершин, дома, вход в склеп, грибы-деревья, скалы.
+    function buildTerrain(d, b, group) {
+      let r = random(d.seed + 5),
+        geo = new THREE.PlaneGeometry(N, N, N, N),
+        pos = geo.attributes.position,
+        col = new Float32Array(pos.count * 3),
+        ash = new THREE.Color(0x8a7d68),
+        dark = new THREE.Color(0x5a5244),
+        moss = new THREE.Color(0x6e7448),
+        road = new THREE.Color(0x9a8a70),
+        c = new THREE.Color();
+      geo.rotateX(-PI / 2);
+      geo.translate(N / 2, 0, N / 2);
+      for (let i = 0; i < pos.count; i++) {
+        let x = pos.getX(i),
+          y = pos.getZ(i),
+          h = terrainAt(d, x, y);
+        pos.setY(i, h);
+        c.copy(ash).lerp(dark, clamp((h - 1.4) / 4, 0, 1)).lerp(moss, r() * 0.35);
+        if ((Math.abs(x - 30.5) < 1.2 && y > 11 && y < 37) || (y > 36 && y < 38.2 && x > 22 && x < 36)) c.lerp(road, 0.75);
+        col.set([c.r, c.g, c.b], i * 3);
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      let uv = geo.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 20, uv.getY(i) * 20);
+      geo.computeVertexNormals();
+      group.add(
+        new THREE.Mesh(
+          geo,
+          new THREE.MeshLambertMaterial({ vertexColors: true, map: noiseTex(d.seed, ['#c8c0b0', '#b4ab9a', '#d8d0c0', '#a09684', '#beb5a2'], 32) }),
+        ),
+      );
+      let plaster = new THREE.MeshLambertMaterial({ map: noiseTex(d.seed + 1, ['#d6c6a4', '#cbb994', '#e0d2b2', '#bfae8a'], 32, 3) }),
+        stone = new THREE.MeshLambertMaterial({ map: noiseTex(d.seed + 2, ['#7a746c', '#6a645c', '#8a847a', '#5c564f'], 32, 4) }),
+        gate = new THREE.MeshLambertMaterial({ map: propTex('gate'), alphaTest: 0.5, side: THREE.DoubleSide });
+      // Дома: оштукатуренные коробки с плоской крышей, парапетом, окнами и дверью (в духе Балморы)
+      for (let a of HOUSES) {
+        let base = terrainAt(d, a.x + a.w / 2, a.y + a.h / 2) - 0.2,
+          H = a.to === 'inn' ? 2.6 : 2.1,
+          cx = a.x + a.w / 2,
+          cy = a.y + a.h / 2;
+        b.add(plaster, place(BOX, cx, base + H / 2, cy, 0, 0, 0, null, [a.w, H, a.h]));
+        b.add(plaster, place(BOX, cx, base + H + 0.08, cy, 0, 0, 0, null, [a.w + 0.3, 0.16, a.h + 0.3]));
+        for (let s of [-1, 1]) {
+          b.add(plaster, place(BOX, cx, base + H + 0.3, cy + s * (a.h / 2 + 0.1), 0, 0, 0, null, [a.w + 0.3, 0.3, 0.12]));
+          b.add(plaster, place(BOX, cx + s * (a.w / 2 + 0.1), base + H + 0.3, cy, 0, 0, 0, null, [0.12, 0.3, a.h + 0.3]));
+        }
+        if (a.to === 'inn') b.add(plaster, place(new THREE.SphereGeometry(1.1, 8, 4, 0, TAU, 0, PI / 2), cx + 1.2, base + H + 0.16, cy, 0));
+        b.add(VC, tint(place(BOX, a.door + 0.5, base + 0.75 + 0.2, a.y + a.h + 0.01, 0, 0, 0, null, [0.8, 1.5, 0.06]), '#5a3420'));
+        b.add(VC, tint(place(BOX, a.door + 0.5, base + 1.62, a.y + a.h + 0.03, 0, 0, 0, null, [1, 0.12, 0.1]), '#3a2418'));
+        for (let x = a.x + 0.8; x < a.x + a.w - 0.5; x += 1.6)
+          if (Math.abs(x - a.door - 0.5) > 0.9)
+            b.add(VC, tint(place(BOX, x, base + 1.4, a.y + a.h + 0.01, 0, 0, 0, null, [0.4, 0.5, 0.05]), '#2a2018'));
+        if (a.to === 'inn') {
+          b.add(VC, tint(place(BOX, a.door + 1.7, base + 2.0, a.y + a.h + 0.4, 0, 0, 0, null, [0.04, 0.04, 0.8]), '#3a2418'));
+          b.add(VC, tint(place(BOX, a.door + 1.7, base + 1.75, a.y + a.h + 0.75, 0, 0, 0, null, [0.55, 0.4, 0.05]), '#8a4a26'));
+        }
+      }
+      // Вход в склеп: каменный курган с аркой и решётчатой дверью
+      let cb = terrainAt(d, 30.5, 10.5);
+      b.add(stone, place(new THREE.DodecahedronGeometry(1, 0), 30.5, cb + 0.6, 8.4, 0.4, 0, 0, null, [3.2, 2.4, 1.9]));
+      for (let s of [-1, 1]) b.add(stone, place(BOX, 30.5 + s * 0.85, cb + 0.95, 10.95, 0, 0, 0, null, [0.4, 1.9, 0.5]));
+      b.add(stone, place(BOX, 30.5, cb + 1.95, 10.95, 0, 0, 0, null, [2.1, 0.35, 0.6]));
+      b.add(stone, place(BOX, 30.5, cb + 2.25, 10.95, 0, 0, 0, null, [1.2, 0.25, 0.5]));
+      b.add(gate, place(plane(1.5), 30.5, cb + 0.85, 10.98, 0, 0, 0, null, [1.1, 1.05, 1]));
+      // Реквизит улицы
+      for (let a of d.props) {
+        let h = terrainAt(d, a.x, a.y),
+          s = a.size;
+        if (a.type === 'tree') {
+          let lean = (a.roll - 0.5) * 0.3,
+            stem = 2.4 * s;
+          b.add(VC, tint(place(new THREE.CylinderGeometry(0.12 * s, 0.24 * s, stem, 6), a.x, h + stem / 2 - 0.1, a.y, a.roll * 6, lean, 0), '#b8a890'));
+          b.add(
+            VC,
+            tint(place(new THREE.CylinderGeometry(0.6 * s, 1.1 * s, 0.5 * s, 8), a.x - sin(lean) * stem * 0, h + stem, a.y + sin(lean) * stem * 0.5, a.roll * 6, lean), a.roll < 0.5 ? '#9a5a32' : '#7a6a3a'),
+          );
+          b.add(VC, tint(place(new THREE.ConeGeometry(1.05 * s, 0.4 * s, 8), a.x, h + stem - 0.38 * s, a.y + sin(lean) * stem * 0.5, a.roll * 6, lean + PI), '#d8c8a0'));
+        } else
+          b.add(VC, tint(place(new THREE.DodecahedronGeometry(0.5 * s, 0), a.x, h + 0.15 * s, a.y, a.roll * 6, a.roll, 0, null, [1, 0.7, 1.1]), a.roll < 0.5 ? '#6c665e' : '#7c7466'));
+      }
+      for (let l of d.lights) {
+        let h = terrainAt(d, l.x, l.y);
+        b.add(VC, tint(place(BOX, l.x, h + 0.75, l.y, 0, 0, 0, null, [0.08, 1.5, 0.08]), '#3a2418'));
+        torches.push({ x: l.x, y: l.y, h: h + 1.6, phase: l.phase });
+      }
+    }
     function flameTex() {
       let c = sheet(32),
         t = c.getContext('2d'),
@@ -2657,7 +2910,7 @@
       }
       b.build(root);
       if (torches.length) root.add(flames(torches));
-      let env = ENV[S.location === 'crypt' ? 'crypt' : levels[0].env || S.location];
+      let env = ENV[S.location === 'crypt' ? 'crypt' : levels[0].env || 'inn'];
       stage.fog.color.setHex(env.fog);
       stage.background.setHex(env.fog);
       stage.fog.density = env.density;
@@ -3443,14 +3696,19 @@
         ui.fillRect(u, 43, 1, 6);
       }
       text('◆', x, 50, 12, '#ffcd68');
-      if (S.location === 'crypt') {
-        let dest = S.quest >= 2 ? world().exit : world().items.find((a) => a.type === (p.hasKey ? 'relic' : 'key'));
+      if (S.location !== 'inn' && !S.location.startsWith('house')) {
+        let dest =
+          S.location === 'world'
+            ? world().portals.find((a) => a.to === (S.quest === 1 ? 'crypt' : 'inn'))
+            : S.quest >= 2
+              ? world().exit
+              : world().items.find((a) => a.type === (p.hasKey ? 'relic' : 'key'));
         if (dest) {
           let a = wrap(angle(p, dest) - p.yaw),
             u = clamp(a * 95, -154, 154);
           text(
             (a < -1.6 ? '‹ ' : '') +
-              (S.quest >= 2 ? 'Выход' : p.hasKey ? 'Реликвия' : 'Ключ') +
+              (S.location === 'world' ? (dest.to === 'crypt' ? 'Склеп' : 'Трактир') : S.quest >= 2 ? 'Выход' : p.hasKey ? 'Реликвия' : 'Ключ') +
               (a > 1.6 ? ' ›' : ''),
             x + u,
             72,
@@ -3492,7 +3750,7 @@
         overlay,
         debug,
       ].join('|');
-      const bearing = [hero.yaw, S.location === 'crypt' ? hero.x : 0, S.location === 'crypt' ? hero.y : 0].join(
+      const bearing = [hero.yaw, hero.x, hero.y].join(
         '|',
       );
       const partial = !debug && !hero.fury && !hero.hurt && hero.hp > hero.max * 0.28 && hudKey === next;
@@ -3567,12 +3825,14 @@
     }
 
     function objective() {
-      if (!S.quest) return 'Поговорите с трактирщиком';
+      let here = S.location;
+      if (!S.quest) return here === 'inn' ? 'Поговорите с трактирщиком' : 'Трактир «' + LOCATIONS.inn + '» · в поселении';
       if (S.quest === 3)
-        return S.location === 'inn' ? 'Трактирщик знает новый слух' : 'Склеп исследован · вернитесь к выходу';
-      if (S.location === 'inn')
-        return S.quest === 2 ? 'Передайте находку трактирщику' : 'Дверь в склеп · на востоке';
-      return S.quest === 2 ? 'Вернитесь ко входу' : S.player.hasKey ? S.dungeon.quest : 'Найдите золотой ключ';
+        return here === 'crypt' ? 'Склеп исследован · вернитесь к выходу' : 'Трактирщик знает новый слух';
+      if (here === 'crypt')
+        return S.quest === 2 ? 'Вернитесь ко входу' : S.player.hasKey ? S.dungeon.quest : 'Найдите золотой ключ';
+      if (S.quest === 2) return 'Передайте находку трактирщику';
+      return here === 'world' ? 'Вход в склеп · на севере, у стражника' : 'Вход в склеп · на севере поселения';
     }
     function options(type, title, intro, rows) {
       dialog(
@@ -4151,6 +4411,7 @@
       setTimeout(() => {
         if (overlay !== 'dead' || load()) return;
         S.location = 'inn';
+        S.floor = 0;
         let p = S.player;
         Object.assign(p, S.inn.start, { hp: p.max, coins: Math.floor(p.coins / 2) });
         closeDialog();
