@@ -651,6 +651,7 @@
         oil: 'Масляная бочка',
         crate: 'Ящик',
         tomb: 'Саркофаг',
+        coffer: 'Сундук',
       },
       QUESTS = {
         relic: {
@@ -1011,7 +1012,7 @@
       events = [],
       paused = false;
     function world() {
-      return S.location === 'inn' ? S.inn : S.dungeon;
+      return S.location === 'crypt' ? S.dungeon : S[S.location];
     }
 
     function solid(d, i) {
@@ -1031,28 +1032,52 @@
       }
       return true;
     }
+    // Прямоугольники выбора в координатах мира не зависят от частоты рендера.
+    const gaze = new THREE.Raycaster(undefined, undefined, 0, 2.5),
+      probe = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
     function focus() {
       let p = S.player,
         d = world(),
-        best = null,
-        rank = 4;
-      for (let a of [d.exit, ...(d.npcs || []), ...d.items, ...d.doors, ...d.props]) {
-        if (a.type === 'table' || a.broken || a.open === 1) continue;
-        const aimHeight = 0.65 + Math.tan(p.pitch || 0) * dist(p, a) + p.jump;
-        if (aimHeight > 1.48 || aimHeight < -0.28) continue;
-        let dis = dist(p, a),
-          diff = Math.abs(wrap(angle(p, a) - p.yaw)),
-          score = dis < 0.49 ? 0 : dis * 0.33 + diff;
-        if (dis < 1.78 && (diff < 0.63 || dis < 0.49) && score < rank && clear(p, d.doors.includes(a) ? p : a)) {
-          best = a;
-          rank = score;
+        nearest = 2.501,
+        best = null;
+      syncCamera(p);
+      gaze.setFromCamera({ x: 0, y: 0 }, camera);
+      for (let a of [...gates(d), ...(d.npcs || []), ...d.items, ...d.doors, ...d.props]) {
+        if (a.broken || a.open === 1 || dist(p, a) > 3.4) continue;
+        let door = a.type === 'gate' || a.open != null,
+          npc = a.type === 'npc',
+          item = d.items.includes(a);
+        let h = door ? 1.38 : npc ? 1.07 : item ? 0.39 : a.type === 'table' ? 0.46 : 0.72;
+        probe.scale.set(
+          door ? 1 : npc ? 0.44 : item ? 0.39 : 0.67,
+          h,
+          door ? 0.17 : item ? 0.39 : npc ? 0.39 : 0.66,
+        );
+        probe.rotation.y = door ? (a.rot ?? (a.open != null && !d.tiles[index(a) + 1] ? 0 : PI / 2)) : 0;
+        probe.position.set(a.x, floorAt(a.x, a.y) + (a.base || 0) + h / 2, a.y);
+        probe.updateMatrixWorld();
+        const hit = gaze.intersectObject(probe, false)[0];
+        if (!hit || hit.distance >= nearest) continue;
+        let visible = true;
+        for (let l = 0.04; l < hit.distance; l += 0.04) {
+          const q = gaze.ray.at(l, new T.Vector3()),
+            i = cell(q.x, q.z);
+          if (i !== index(a) && solid(d, i)) {
+            visible = false;
+            break;
+          }
+        }
+        if (visible) {
+          nearest = hit.distance;
+          best = a.type === 'table' ? null : a;
         }
       }
       return best;
     }
     function label(a) {
       if (a.type === 'npc') return (a.host ? 'Трактирщик · ' : '') + a.name;
-      if (a.type === 'gate') return S.location === 'inn' ? 'Спуститься в склеп' : 'Вернуться в трактир';
+      if (a.type === 'gate')
+        return { inn: 'Войти в трактир', hut: 'Дом переписчика', crypt: S.dungeon.title }[a.to] || 'Выйти на гряду';
       return a.open != null
         ? a.locked && !S.player.hasKey
           ? 'Нужен золотой ключ'
@@ -1106,26 +1131,122 @@
       note(ITEMS[a.type] + (a.loot ? ' · ' + ITEMS[a.loot] : ' · пусто'));
     }
 
-    function travel() {
-      let inn = S.location === 'inn';
-      if (inn && !S.quest) return note('Сначала поговорите с трактирщиком');
-      S.location = inn ? 'crypt' : 'inn';
-      let p = S.player;
-      Object.assign(p, inn ? world().start : { x: 19.2, y: 13.5 }, {
-        pitch: 0,
-        yaw: inn ? 0 : PI,
-        jump: 0,
-        vy: 0,
-        swing: null,
-        cd: 0,
-      });
+    function coast(seed) {
+      const r = random(seed + 99),
+        tiles = Array(N * N).fill(0),
+        heights = [],
+        woods = [],
+        exit = { type: 'gate', to: 'inn', x: 17.1, y: 30.5, rot: PI / 2 },
+        gates = [
+          { type: 'gate', to: 'crypt', x: 41.88, y: 30.5, rot: -PI / 2 },
+          { type: 'gate', to: 'hut', x: 26.5, y: 25.13, rot: 0 },
+        ];
+      let noise = Array(256)
+        .fill()
+        .map(() => r() * 2 - 1);
+      function relief(x, y) {
+        let s = Math.floor(x),
+          t = Math.floor(y),
+          k = s + 16 * t,
+          u = x - s,
+          v = y - t;
+        return (
+          (noise[k] * (1 - u) + noise[k + 1] * u) * (1 - v) + (noise[k + 16] * (1 - u) + noise[k + 17] * u) * v
+        );
+      }
+      for (let y = 0; y <= N; y++)
+        for (let x = 0; x <= N; x++) {
+          let edge = Math.min(x, y, N - x, N - y);
+          let flat = clamp((Math.abs(y - 30.5) - 2) / 6, 0, 1);
+          let h = relief(x / 5, y / 5) * (0.24 + flat * 0.94) + relief(x / 10, y / 10) * 1.1;
+          if (x >= 23 && x <= 30 && y >= 19 && y <= 26) h *= 0.12;
+          heights.push(h + Math.max(0, 5 - edge) * 1.56);
+          if (edge >= 3 && x < N && y < N) tiles[cell(x, y)] = 1;
+        }
+      for (let [x0, y0, w, h] of [
+        [11, 28, 6, 5],
+        [24, 20, 5, 5],
+        [42, 28, 4, 5],
+      ]) {
+        for (let x = x0; x < x0 + w; x++) for (let y = y0; y < y0 + h; y++) tiles[cell(x, y)] = 0;
+      }
+      for (let j = 0; j < 320; j++) {
+        let x = Math.floor(r() * 54) + 3.5,
+          y = Math.floor(r() * 54) + 3.5;
+        if (
+          !tiles[cell(x, y)] ||
+          Math.abs(y - 30.5) < 2.1 ||
+          (x > 22 && x < 31 && y > 18 && y < 31) ||
+          (x > 9 && x < 19 && y > 26 && y < 35)
+        )
+          continue;
+        woods.push({ x, y, h: 0.92 + r() * 2.9, mushroom: r() < 0.46 });
+        tiles[cell(x, y)] = 0;
+      }
+      return {
+        title: 'Пепельная гряда',
+        seed,
+        tiles,
+        exit,
+        gates,
+        woods,
+        heights,
+        seen: {},
+        visited: {},
+        items: [],
+        props: [],
+        doors: [],
+        lights: [],
+        npcs: [],
+        enemies: [],
+        palette: 1,
+      };
+    }
+    function cottage(seed, d) {
+      const room = tavern(seed, d);
+      room.title = 'Дом переписчика';
+      room.npcs = [];
+      room.props = [{ x: 15.5, y: 13.5, type: 'coffer', loot: 'gold', roll: 0.74 }];
+      return room;
+    }
+    function ground(d, x, y) {
+      if (!d.heights) return 0;
+      const i = Math.floor(x),
+        j = Math.floor(y),
+        u = x - i,
+        v = y - j,
+        k = i + j * (N + 1),
+        h = d.heights;
+      // Та же диагональ, что у треугольников рельефа.
+      return u + v <= 1
+        ? h[k] * (1 - u - v) + h[k + 1] * u + h[k + N + 1] * v
+        : h[k + N + 2] * (u + v - 1) + h[k + 1] * (1 - v) + h[k + N + 1] * (1 - u);
+    }
+    function gates(d) {
+      return [d.exit, ...(d.gates || [])];
+    }
+    function travel(a = world().exit) {
+      let from = S.location,
+        to = a.to || (from === 'out' ? 'inn' : 'out');
+      if (to === 'crypt' && !S.quest) return note('Сначала поговорите с трактирщиком');
+      S.location = to;
+      let p = S.player,
+        d = world(),
+        start;
+      if (to === 'out') {
+        let door = gates(d).find((b) => b.to === from);
+        start = { x: door.x + sin(door.rot) * 1.25, y: door.y + cos(door.rot) * 1.25, yaw: PI / 2 - door.rot };
+      } else if (to === 'crypt') start = { ...d.start, yaw: 0 };
+      else start = { x: 19.2, y: 13.5, yaw: PI };
+      Object.assign(p, start, { pitch: 0, jump: 0, vy: 0, swing: null, cd: 0, guard: false, moving: false });
       S.bolts = [];
       S.bursts = [];
       events.push({ type: 'transition' });
       explore();
       event('save');
-      note(inn ? 'Выход за спиной · запомните лестницу' : 'Добро пожаловать в трактир');
+      note(d.title);
     }
+
     function accept() {
       if (S.quest === 3) {
         S.level++;
@@ -1157,7 +1278,7 @@
         return;
       }
       if (a.type === 'gate') {
-        travel();
+        travel(a);
         return;
       }
       if (a.open != null) {
@@ -1211,6 +1332,8 @@
         dungeon,
         location: 'inn',
         inn: tavern(seed, dungeon),
+        out: coast(seed),
+        hut: cottage(seed, dungeon),
         quest: 0,
         level: 0,
         time: 0,
@@ -1937,11 +2060,187 @@
       o.traverse((child) => child.geometry?.dispose());
       o.removeFromParent();
     }
+    function landscape3D(d, root) {
+      levelScene.background = new T.Color(0xefbd92);
+      levelScene.fog = new T.FogExp2(0xe4b28e, 0.041);
+      ambient.intensity = 0.45;
+      skyLight.intensity = 0.69;
+      let sun = new T.DirectionalLight(0xffda97, 1.05);
+      sun.position.set(6, 4, -3);
+      levelScene.add(sun);
+      const r = random(d.seed + 777),
+        geo = new T.BufferGeometry(),
+        pts = [],
+        uv = [],
+        colors = [],
+        indices = [];
+      for (let z = 0; z <= N; z++)
+        for (let x = 0; x <= N; x++) {
+          let k = x + z * (N + 1),
+            road = Math.abs(z - 30.5) < 1.22 || (Math.abs(x - 26.5) < 1.1 && z < 31 && z > 24);
+          pts.push(x, d.heights[k], z);
+          uv.push(x * 0.65, z * 0.65);
+          const c = new T.Color(road ? 0xbe8458 : d.heights[k] > 1 ? 0x604852 : 0x8e7170).multiplyScalar(
+            0.77 + r() * 0.28,
+          );
+          colors.push(c.r, c.g, c.b);
+          if (z < N && x < N) indices.push(k, k + N + 1, k + 1, k + 1, k + N + 1, k + N + 2);
+        }
+      geo.setIndex(indices);
+      geo.setAttribute('position', new T.Float32BufferAttribute(pts, 3));
+      geo.setAttribute('color', new T.Float32BufferAttribute(colors, 3));
+      geo.setAttribute('uv', new T.Float32BufferAttribute(uv, 2));
+      geo.computeVertexNormals();
+      let ash = sheet(64),
+        ctx = ash.getContext('2d');
+      ctx.fillStyle = '#eee2d9';
+      ctx.fillRect(0, 0, 64, 64);
+      grain(ctx, r, 53);
+      for (let i = 0; i < 136; i++) {
+        ctx.fillStyle = i % 2 ? '#62434874' : '#ffdfb574';
+        ctx.fillRect(r() * 64, r() * 64, r() * 4 + 1, 1);
+      }
+      let mat = material('ash');
+      mat.map = mapTexture(ash);
+      root.add(new T.Mesh(geo, mat));
+      let sky = sheet(512, 256),
+        t = sky.getContext('2d'),
+        g = t.createLinearGradient(0, 0, 0, 139);
+      for (let [k, c] of [
+        [0, '#2c364f'],
+        [0.46, '#555478'],
+        [0.71, '#bf7871'],
+        [0.86, '#fcaf78'],
+        [1, '#ffdea7'],
+      ])
+        g.addColorStop(k, c);
+      t.fillStyle = g;
+      t.fillRect(0, 0, 512, 256);
+      for (let i = 0; i < 96; i++) {
+        t.fillStyle = '#fbe0bf18';
+        t.fillRect(r() * 512, r() * 63 + 47, r() * 66 + 5, 1 + r() * 2);
+      }
+      for (let [x, y, size] of [
+        [246, 106, 9],
+        [228, 99, 3],
+        [396, 105, 6],
+      ]) {
+        t.fillStyle = '#fff0c1';
+        t.beginPath();
+        t.arc(x, y, size, 0, TAU);
+        t.fill();
+      }
+      grain(t, r, 10);
+      let skymat = new T.MeshBasicMaterial({
+        map: mapTexture(sky),
+        side: T.BackSide,
+        fog: false,
+        depthWrite: false,
+      });
+      materials.set('sky', skymat);
+      let dome = new T.Mesh(new T.SphereGeometry(57, 48, 32), skymat);
+      dome.renderOrder = -2;
+      levelScene.add(dome);
+      levelScene.userData.sky = dome;
+      for (let a of d.woods) {
+        let { x, y: z, h } = a,
+          b = ground(d, x, z);
+        if (a.mushroom) {
+          shape(root, 'cap', x, b + h * 0.44 - 0.19, z, 0.42, h * 0.98, 0.42, 0xba9064);
+          shape(root, 'cone', x, b + h * 0.96, z, h * 0.67, h * 0.31, h * 0.67, r() < 0.5 ? 0x973b2e : 0xaf5533);
+          shape(root, 'cap', x, b + h * 0.797, z, h * 0.64, h * 0.13, h * 0.64, 0xe9a75b, 'flat', PI);
+          for (let j = 0; j < 5; j++)
+            shape(
+              root,
+              'rock',
+              x + h * 0.191 * sin(j * 1.26),
+              b + h * 0.934,
+              z + h * 0.191 * cos(j * 1.26),
+              h * 0.085,
+              h * 0.035,
+              h * 0.085,
+              0xffcb71,
+            );
+        } else shape(root, 'rock', x, b + 0.11, z, 1.12, h * 0.61, 1.05, 0x645160, 'flat', 0.15, r() * 3, 0.18);
+      }
+      for (let i = 0; i < 100; i++) {
+        let a = (i * TAU) / 100,
+          x = 30 + cos(a) * 30,
+          z = 30 + sin(a) * 30;
+        shape(root, 'cone', x, 3, z, 8 + r() * 9, r() * 10 + 3, 10, 0x4a3641, 'flat', 0, 0, r() * 0.39);
+      }
+      for (let i = 0; i < 450; i++) {
+        let x = 9 + r() * 42,
+          z = 16 + r() * 29,
+          b = ground(d, x, z);
+        if (Math.abs(z - 30.5) < 1) continue;
+        for (let j = 0; j < 3; j++)
+          shape(
+            root,
+            'cone',
+            x + j * 0.054,
+            b + 0.068,
+            z,
+            0.077,
+            0.22 + r() * 0.18,
+            0.057,
+            0xe6a45e,
+            'flat',
+            0,
+            r(),
+            j * 0.51 - 0.45,
+          );
+      }
+      for (const a of gates(d)) {
+        let o = group(root, a.x, ground(d, a.x, a.y), a.y);
+        o.rotation.y = a.rot;
+        if (a.to === 'crypt') {
+          for (let j = 0; j < 11; j++)
+            shape(
+              o,
+              'rock',
+              (r() - 0.5) * 3.9,
+              0.7,
+              -1.47,
+              2.1,
+              2.4 + r() * 2.3,
+              2.49,
+              0x574452,
+              'flat',
+              0,
+              r(),
+              r() * 0.57,
+            );
+          for (let s of [-1, 1]) {
+            box(o, 0.79 * s, 0.69, 0, 0.39, 1.9, 0.59, 0x554857);
+            for (let y of [0.07, 1.39, 1.62]) box(o, 0.79 * s, y, 0, 0.54, 0.127, 0.71, brass);
+            shape(o, 'gem', 0.79 * s, 0.89, 0.31, 0.16, 0.48, 0.12, 0xffc15b, '!lit');
+            shape(o, 'cone', 0.79 * s, 2.04, 0, 0.41, 0.88, 0.41, 0x352d39);
+          }
+          box(o, 0, 1.64, 0, 2.1, 0.28, 0.54, 0x534659);
+          shape(o, 'gem', 0, 1.66, 0.3, 0.43, 0.59, 0.19, 0xf6be61, '!lit');
+          continue;
+        }
+        let inn = a.to === 'inn',
+          dep = inn ? 6 : 5;
+        box(o, 0, 0.73, -dep / 2 - 0.121, 5, 2.85, dep, 0xae7852);
+        for (let y of [0.1, 1.58, 2.11]) box(o, 0, y, -0.11, 5.1, 0.127, 0.16, leather);
+        for (let s of [-1, 1]) {
+          for (let x of [0.63, 2.41]) box(o, s * x, 0.9, -0.08, 0.14, 2.57, 0.14, leather);
+          box(o, s * 1.55, 1, -0.094, 1, 0.86, 0.09, leather);
+          for (let j of [-1, 0, 1]) box(o, s * 1.55 + j * 0.28, 1, -0.04, 0.21, 0.65, 0.054, 0xf6a456, '!lit');
+          box(o, 1.46 * s, 2.61, -dep / 2, 3.37, 0.19, dep + 0.71, 0x593337, 'flat', 0, 0, -s * 0.43);
+        }
+        box(o, 0, 2.54, -dep / 2 - 0.13, 2.62, 0.82, dep, 0x673b2b);
+        box(o, -1.75, 2.88, -1.1, 0.55, 1.74, 0.56, 0x583f3b);
+        shape(o, 'gem', 0, 1.88, 0.022, 0.34, 0.45, 0.16, 0xffcd6e, '!lit');
+      }
+    }
     function floorAt(x, y) {
-      return 0;
+      return ground(world(), x, y);
     }
     function interior(d, root) {
-      const inn = S.location === 'inn',
+      const inn = !d.rooms,
         beam = inn ? 0x593024 : 0x565260;
       for (let i = 0; i < d.tiles.length; i++) {
         if (!d.tiles[i]) continue;
@@ -2000,13 +2299,18 @@
       }
     }
     function gateModel(o, a) {
-      o.rotation.y = a.rot ?? (S.location === 'inn' ? -PI / 2 : PI / 2);
+      o.rotation.y = a.rot ?? (S.location === 'crypt' ? PI / 2 : -PI / 2);
       box(o, 0, 0.63, 0, 0.97, 1.26, 0.11, 0xffffff, a.type === 'gate' ? 'propgate' : 'tile3');
       for (let s of [-1, 1]) box(o, s * 0.495, 0.66, 0, 0.07, 1.32, 0.19, 0x4a3830);
       box(o, 0, 1.31, 0, 1.12, 0.09, 0.19, 0x987651);
       if (a.locked) shape(o, 'gem', 0, 0.71, 0, 0.17, 0.27, 0.25, 0xffbf4f, '!gold');
     }
     function buildLevel(d) {
+      if (grip) {
+        disposeGroup(grip);
+        disposeGroup(guardModel);
+        grip = null;
+      }
       shown = undefined;
       if (sparks) sparks.material.dispose();
       for (const child of [...levelScene.children]) disposeGroup(child);
@@ -2029,7 +2333,9 @@
         lamps3.push(l);
       }
       let root = group(levelScene);
-      interior(d, root);
+      levelScene.userData.sky = null;
+      if (d.heights) landscape3D(d, root);
+      else interior(d, root);
       for (let a of d.lights) {
         let { x, y: z } = a;
         shape(root, 'hex', x, 0.87, z, 0.048, 0.39, 0.048, 0x4d3021);
@@ -2228,7 +2534,11 @@
     }
     function furniture(o, a) {
       let t = a.type;
-      if (t === 'table') {
+      if (t === 'coffer') {
+        box(o, 0, 0.2, 0, 0.67, 0.4, 0.5, leather, 'propcrate');
+        for (let x of [-0.23, 0.23]) box(o, x, 0.21, 0, 0.045, 0.436, 0.527, brass);
+        box(o, 0, 0.21, 0, 0.103, 0.119, 0.538, brass);
+      } else if (t === 'table') {
         box(o, 0, 0.419, 0, 0.91, 0.071, 0.68, 0x8e532e);
         for (let x of [-0.35, 0.35]) for (let z of [-0.24, 0.24]) box(o, x, 0.21, z, 0.062, 0.42, 0.062, leather);
         box(o, 0, 0.458, 0, 0.34, 0.009, 0.69, 0x852d29);
@@ -2378,7 +2688,7 @@
         o.rotation.set(Math.atan2(a.dh, Math.hypot(a.dx, a.dy)), -PI / 2 - Math.atan2(a.dy, a.dx), 0, 'YXZ');
       } else if (a.h != null)
         shape(o, 'rock', 0, 0, 0, 0.16, 0.16, 0.16, a.type === 'ice' ? 0x87edff : 0xffd349, '!lit');
-      else if (a === d.exit || a.open != null) {
+      else if (a.type === 'gate' || a.open != null) {
         gateModel(o, a);
         if (a.open != null) o.rotation.y = d.tiles[index(a) + 1] ? PI / 2 : 0;
       }
@@ -2389,8 +2699,9 @@
       if (d !== built) buildLevel(d);
       syncCamera(p);
       lights(d, p);
+      levelScene.userData.sky?.position.copy(camera.position);
       const active = new Set([
-        d.exit,
+        ...gates(d),
         ...d.doors.filter((a) => a.open < 1),
         ...(d.npcs || []),
         ...d.props.filter((a) => !a.broken),
@@ -2414,7 +2725,7 @@
           bake(o);
         }
         o.position.set(a.x, floorAt(a.x, a.y) + (a.h ?? 0) + (a.open || 0) * 1.5, a.y);
-        o.visible = dist(p, a) < 16;
+        o.visible = dist(p, a) < (d.heights ? 36 : 16);
         if (!o.visible) continue;
         if (o.userData.rig) animateFigure(o, a);
         if (a.life) o.scale.setScalar(a.life * 7);
@@ -2503,7 +2814,7 @@
         box(62, 59, 4, 10, '#26171a');
       }
 
-      if (S.location === 'inn') {
+      if (!world().rooms) {
         box(0, 0, 128, 128, '#22161a');
         if (kind === 0 || kind === 4 || kind === 5) {
           for (let j = 0; j < 3; j++) {
@@ -3534,22 +3845,21 @@
         ui.fillRect(u, 43, 1, 6);
       }
       text('◆', x, 50, 12, '#ffcd68');
-      if (S.location === 'crypt') {
-        let dest = S.quest >= 2 ? world().exit : world().items.find((a) => a.type === (p.hasKey ? 'relic' : 'key'));
-        if (dest) {
-          let a = wrap(angle(p, dest) - p.yaw),
-            u = clamp(a * 95, -154, 154);
-          text(
-            (a < -1.6 ? '‹ ' : '') +
-              (S.quest >= 2 ? 'Выход' : p.hasKey ? 'Реликвия' : 'Ключ') +
-              (a > 1.6 ? ' ›' : ''),
-            x + u,
-            72,
-            13,
-            '#ffcf6a',
-          );
-        }
+      let [dest, txt] = waypoint();
+      if (dest) {
+        let a = wrap(angle(p, dest) - p.yaw),
+          u = clamp(a * 95, -154, 154);
+        text((a < -1.6 ? '‹ ' : '') + txt + (a > 1.6 ? ' ›' : ''), x + u, 72, 13, '#ffcf6a');
       }
+    }
+    function waypoint() {
+      let d = world(),
+        p = S.player;
+      if (S.location === 'inn') return S.quest === 1 ? [d.exit, 'Гряда'] : [d.npcs[0], 'Трактирщик'];
+      if (S.location === 'hut') return [d.exit, 'Гряда'];
+      if (S.location === 'out') return S.quest === 1 ? [d.gates[0], 'Склеп'] : [d.exit, 'Трактир'];
+      if (S.quest >= 2) return [d.exit, 'Выход'];
+      return [d.items.find((a) => a.type === (p.hasKey ? 'relic' : 'key')), p.hasKey ? 'Реликвия' : 'Ключ'];
     }
     let hudKey = '',
       heading = '';
@@ -3583,9 +3893,7 @@
         overlay,
         debug,
       ].join('|');
-      const bearing = [hero.yaw, S.location === 'crypt' ? hero.x : 0, S.location === 'crypt' ? hero.y : 0].join(
-        '|',
-      );
+      const bearing = [hero.yaw, hero.x, hero.y].join('|');
       const partial = !debug && !hero.fury && !hero.hurt && hero.hp > hero.max * 0.28 && hudKey === next;
       if (partial && heading === bearing) return;
       hudKey = next;
@@ -3658,11 +3966,13 @@
     }
 
     function objective() {
+      if (S.location === 'out') return S.quest === 1 ? 'На восток · ' + S.dungeon.title : 'На запад · трактир';
+      if (S.location === 'hut') return 'Осмотрите дом';
       if (!S.quest) return 'Поговорите с трактирщиком';
       if (S.quest === 3)
         return S.location === 'inn' ? 'Трактирщик знает новый слух' : 'Склеп исследован · вернитесь к выходу';
       if (S.location === 'inn')
-        return S.quest === 2 ? 'Передайте находку трактирщику' : 'Дверь в склеп · на востоке';
+        return S.quest === 2 ? 'Передайте находку трактирщику' : 'Выйдите на Пепельную гряду';
       return S.quest === 2 ? 'Вернитесь ко входу' : S.player.hasKey ? S.dungeon.quest : 'Найдите золотой ключ';
     }
     function options(type, title, intro, rows) {
@@ -4014,7 +4324,7 @@
         c.fillStyle = d.tiles[i] ? '#756856' : '#2e3440';
         c.fillRect(i % N, Math.floor(i / N), 1, 1);
       }
-      for (let a of [d.exit, ...d.items, ...d.doors])
+      for (let a of [...gates(d), ...d.items, ...d.doors])
         if (d.seen[index(a)]) {
           c.fillStyle = a.open === 0 ? '#ea6d4e' : '#ffce60';
           c.fillRect(a.x - 0.35, a.y - 0.35, 0.7, 0.7);
