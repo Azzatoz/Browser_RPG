@@ -3844,81 +3844,134 @@
         .querySelectorAll('button')
         .forEach((a, i) => (a.onclick = rows[i][1]));
     }
-    function talk(a) {
-      let d = S.dungeon;
-      if (!a.host) return options('talk', a.name, '<p>«' + a.rumor + '»</p>', [['Спасибо', closeDialog]]);
-      let msg = '«Отогрейся у очага, путник».',
+    // ----- Диалоги с темами (как в Morrowind) -----
+    // Ответы строятся из сгенерированных данных; [[тема|текст]] — гиперссылка, открывающая новую тему.
+    function npcId(a) {
+      return a.guard ? 'guard' : a.host ? 'host' : a.name;
+    }
+    function topicsOf(a) {
+      let base = a.topics || (a.host ? ['работа', 'слухи', 'трактир', 'гробница'] : ['слухи', 'трактир', 'гробница']);
+      return [...new Set(base.concat((S.known || []).filter((w) => !['стража', 'работа'].includes(w) || base.includes(w))))];
+    }
+    function answer(a, word) {
+      let d = S.dungeon,
+        foes = d.enemies.length + (d.upper?.enemies.length || 0),
+        relic = d.items.find((o) => o.type === 'relic'),
+        up = d.upper?.items.some((o) => o.type === 'key');
+      return {
+        гробница:
+          '«' + d.title + '. Под курганом на севере дола, за каменной аркой. Внутри бродят [[скелеты]], десятка ' + Math.ceil(foes / 10) + ' наберётся (' + foes + ', если верить страже). ' +
+          (d.upper ? 'Склеп в два этажа, наверх ведёт лестница. ' : '') + 'Где-то там [[реликвия]], а дверь к ней заперта на [[ключ]].»',
+        скелеты:
+          '«Видят шагов на ' + ENEMIES.skeleton.sight + ', слышат на ' + ENEMIES.skeleton.hearing + '. Перед ударом поднимают клинок — отступи или подними щит. ' +
+          (d.wide ? 'Залы там широкие, обходи их за колоннами.' : 'Проходы узкие: встречай их по одному у поворота.') + '»',
+        ключ: '«Золотой ключ ' + (up ? 'лежит наверху, на втором этаже склепа' : 'спрятан в одном из боковых залов') + '. Одним ключом отпираются обе двери.»',
+        реликвия: '«' + d.quest + '. ' + (relic?.desc || '') + '. Трактирщик даст за неё ' + d.reward + ' золотых.»',
+        трактир: '««' + LOCATIONS.inn + '» — единственный трактир в долу. Хозяин ' + S.inn.npcs[0].name + ' торгует припасами и знает, где есть [[работа]].»',
+        слухи:
+          '«' +
+          (a.host
+            ? 'Говорят, под старой аркой по ночам звонит колокол.'
+            : a.guard
+              ? 'Ночью из кургана тянет холодом. ' + (d.wet ? 'Внизу сыро, пол скользкий.' : 'Внизу сухо, каждый шаг слышно.')
+              : a.rumor || 'Ничего не слышал.') +
+          '»',
+        работа: a.host
+          ? S.quest === 3
+            ? '«Снова нужна твоя помощь. Принесёшь ещё одну реликвию?»'
+            : S.quest
+              ? '«Ты уже взялся за дело: принеси ' + d.quest + '.»'
+              : '«Мёртвые утащили нашу [[реликвия|реликвию]] в ' + d.title + '. Вернёшь её?»'
+          : a.guard
+            ? S.quest
+              ? '«Поручение у тебя есть — проходи. Береги голову.»'
+              : '«Без поручения трактирщика в [[гробница|гробницу]] не пущу. Загляни в [[трактир]].»'
+            : '«Работа? Спроси трактирщика.»',
+        стража: '«Стерегу курган с тех пор, как мёртвые утащили реликвию. Если скелет замер и повернул голову — он тебя заметил.»',
+      }[word];
+    }
+    // Спросить NPC о теме: тема и все ссылки из ответа становятся известными, ответ пишется в журнал NPC.
+    function ask(a, word) {
+      let text = answer(a, word);
+      if (!text) return '';
+      S.known ??= [];
+      S.talks ??= {};
+      for (let w of [word, ...[...text.matchAll(/\[\[([^\]|]+)/g)].map((m) => m[1])]) if (!S.known.includes(w)) S.known.push(w);
+      let log = (S.talks[npcId(a)] ??= []);
+      if (!log.some((o) => o.word === word)) log.push({ word, text });
+      return text;
+    }
+    function talk(a, word = '') {
+      let d = S.dungeon,
+        say = word
+          ? ask(a, word)
+          : a.host
+            ? '«Отогрейся у очага, путник».' + (S.quest ? '' : ' Если ищешь [[работа|работу]] — спрашивай.')
+            : a.guard
+              ? '«Стой. За аркой — [[гробница]]. Просто так туда не ходят.»'
+              : '«Чего тебе?»',
         rows = [];
-      if (!S.quest) {
-        msg =
-          '«Говорят, под старой аркой по ночам звонит колокол. Мёртвые утащили нашу реликвию. Вернёшь её?»<p>' +
-          d.title +
-          ' · ' +
-          d.quest +
-          '</p><p class="note">' +
-          d.items.find((a) => a.type === 'relic')?.desc +
-          '</p>';
-        rows.push([
-          'Принять поручение · ' + d.reward + ' зол.',
-          () => {
-            accept();
-            closeDialog();
-            flush();
-          },
-        ]);
-      }
-      if (S.quest === 2)
-        rows.push([
-          'Передать находку · +' + d.reward + ' зол.',
-          () => {
-            deliver();
-            flush();
-            options(
-              'talk',
-              a.name,
-              '«Вот она, пропажа! Держи своё золото, путник».<p>Получено ' + d.reward + ' зол.</p>',
-              [
-                ['Обсудить следующее поручение', () => talk(a)],
-                ['Вернуться в зал', closeDialog],
-              ],
-            );
-          },
-        ]);
-      // Следующее поручение
-
-      if (S.quest === 3) {
-        let next = generate(S.seed + S.level + 1, Math.min(12, S.level + 1));
-        msg =
-          '<p>«Снова нужна твоя помощь. Принесёшь ещё одну реликвию?»</p>' +
-          next.title +
-          ' · ' +
-          next.quest +
-          '<p class="note">После принятия путь в прежний склеп закроется.</p>';
-        rows.push([
-          'Принять поручение · ' + next.reward + ' зол.',
-          () => {
-            accept();
-            closeDialog();
-            flush();
-          },
-        ]);
-      }
-      rows.push(
-        ['Купить припасы', shop],
-        ['Продать добычу', sell],
-        [
+      if (a.host) {
+        if (word === 'работа' && (!S.quest || S.quest === 3)) {
+          let next = S.quest === 3 ? generate(S.seed + S.level + 1, Math.min(12, S.level + 1)) : d;
+          say +=
+            '<p>' + next.title + ' · ' + next.quest + '</p>' +
+            (S.quest === 3 ? '<p class="note">После принятия путь в прежний склеп закроется.</p>' : '<p class="note">' + d.items.find((o) => o.type === 'relic')?.desc + '</p>');
+          rows.push([
+            'Принять поручение · ' + next.reward + ' зол.',
+            () => {
+              accept();
+              closeDialog();
+              flush();
+            },
+          ]);
+        }
+        if (S.quest === 2)
+          rows.push([
+            'Передать находку · +' + d.reward + ' зол.',
+            () => {
+              deliver();
+              flush();
+              talk(a, 'работа');
+            },
+          ]);
+        rows.push(['Купить припасы', shop], ['Продать добычу', sell], [
           'Отдохнуть у огня',
           () => {
             let p = S.player;
             p.hp = p.max;
             p.mp = p.mana || 0;
+            p.fat = p.maxFat;
             closeDialog();
             note('Вы восстановили силы');
           },
-        ],
-        ['Уйти', closeDialog],
+        ]);
+      }
+      rows.push(['Уйти', closeDialog]);
+      let known = S.talks?.[npcId(a)] || [],
+        html = (t) => t.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (m, w, shown) => '<a href="#" data-topic="' + w + '" style="color:#ffcf6a">' + (shown || w) + '</a>');
+      dialog(
+        'talk',
+        label(a),
+        '<div class="columns" style="text-align:left"><div id="topics"><small>ТЕМЫ</small></div><div><p>' + html(say) + '</p>' +
+          (known.length ? '<p class="note">Журнал: ' + known.map((o) => o.word).join(', ') + '</p>' : '') +
+          '</div></div><div id="acts"></div>',
       );
-      options('talk', a.name, msg, rows);
+      $('panel').className = 'large';
+      topicsOf(a).forEach((w, i) => {
+        let b = document.createElement('button');
+        b.textContent = i + 1 + ' · ' + w + (known.some((o) => o.word === w) ? '' : ' •');
+        b.classList.toggle('on', w === word);
+        b.onclick = () => talk(a, w);
+        $('topics').append(b);
+      });
+      for (let [name, fn] of rows) {
+        let b = document.createElement('button');
+        b.textContent = name;
+        b.onclick = fn;
+        $('acts').append(b);
+      }
+      $('panel').querySelectorAll('a[data-topic]').forEach((el) => (el.onclick = (e) => (e.preventDefault(), talk(a, el.dataset.topic))));
     }
     const prices = { tonic: 8, mana: 9, arrows: 5, helm: 16, chest: 26, boots: 14, gloves: 14, cloak: 18 };
     function shop(msg = '') {
@@ -4185,6 +4238,10 @@
           Math.round(chance(WEAPONS[p.bar.find((id) => WEAPONS[id]) || 'sword'].skill, ENEMIES.skeleton.evasion)) +
           '%. Навыки растут от использования. Полоска — прогресс до следующего очка.</p><small>ЖУРНАЛ</small><p class="note" style="text-align:left">' +
           (S.log || []).slice(-8).reverse().join('<br>') +
+          '</p><small>ТЕМЫ</small><p class="note" style="text-align:left">' +
+          Object.entries(S.talks || {})
+            .map(([who, list]) => (who === 'host' ? 'Трактирщик' : who === 'guard' ? 'Стражник' : who) + ': ' + list.map((o) => o.word).join(', '))
+            .join('<br>') +
           '</p><button onclick="closeDialog()">Вернуться · J</button>',
       );
       $('panel').className = 'large';
@@ -4473,6 +4530,12 @@
         return name ? S.player.skills[name] : S.player.skills;
       },
       chance,
+      // topic('host' | 'guard' | имя NPC, 'гробница') → текст ответа; тема попадает в журнал
+      topic(who, word) {
+        let all = [S.inn, ...Object.values(S.places)].flatMap((d) => d.npcs || []),
+          a = all.find((o) => npcId(o) === who || o.name === who);
+        return a ? { text: ask(a, word), journal: S.talks[npcId(a)].map((o) => o.word), known: S.known } : null;
+      },
       freeze(v = true) {
         manual = v;
         keys = {};
