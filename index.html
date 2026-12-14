@@ -455,7 +455,7 @@
       height: 9px;
       accent-color: #dbab62;
     }
-    #panel .topic {
+    #panel:not(.choose) button.topic {
       display: inline;
       padding: 0;
       width: auto;
@@ -473,12 +473,28 @@
     #panel .topic.current {
       color: #ffd799;
     }
-    .num {
+    #panel button .num {
+      display: inline;
+      margin-right: 4px;
       font: 12px Arial;
       color: #c89960;
     }
     .topics {
       margin: 10px auto;
+    }
+    #panel[data-kind='talk'] {
+      width: min(548px, 96vw);
+      padding: 17px 30px;
+    }
+    #panel[data-kind='talk'] p {
+      margin: 10px 0;
+    }
+    #panel[data-kind='talk'] button:not(.topic) {
+      padding: 7px 10px;
+      margin: 3px 0;
+    }
+    #panel[data-kind='talk'] h2 {
+      margin-bottom: 8px;
     }
   </style>
   <canvas id="view"></canvas
@@ -736,10 +752,12 @@
       return seen;
     }
     function validFloor(d) {
+      // Проверяем исходное размещение и после подбора предметов.
+      if (!d.keyHome || !(d.gates?.[0] || d.goalHome)) return false;
       let blocked = d.props.filter((a) => !a.broken).map(index),
         locks = d.doors.filter((a) => a.locked).map(index),
-        goal = index(d.gates?.[0] || d.items.find((a) => a.type === 'relic')),
-        key = index(d.items.find((a) => a.type === 'key'));
+        goal = index(d.gates?.[0] || d.items.find((a) => a.type === 'relic') || d.goalHome),
+        key = index(d.items.find((a) => a.type === 'key') || d.keyHome);
       let free = flood(d, blocked.concat(locks));
       return (
         free.has(key) &&
@@ -1026,15 +1044,16 @@
         d.props.push(desk, { x: d.start.x - 1, y: d.start.y - 1, type: 'coffer', loot: 'tonic', roll: 0.4 });
         const blade = gear(depth ? 'mace' : 'dagger', 1);
         for (let [offset, data] of [
-          [-0.19, { type: 'book', name: depth ? 'Записки смотрителя' : 'Дорожная книга' }],
-          [0.07, { type: 'tonic' }],
+          [-0.26, { type: 'book', name: depth ? 'Записки смотрителя' : 'Дорожная книга' }],
+          [0, { type: 'tonic' }],
           [0.295, { type: 'gear', item: blade, name: blade.name }],
         ]) {
-          d.items.push({ x: desk.x + offset, y: desk.y - 0.148, base: 0.465, ...data });
+          d.items.push({ x: desk.x + offset, y: desk.y + offset * 0.49, base: 0.465, ...data });
         }
         d.depth = depth;
         d.items[0].name = depth ? 'Лунный ключ' : 'Золотой ключ';
         d.keyHome = { ...d.items[0] };
+        d.goalHome = { ...d.items[1] };
         if (!validFloor(d)) continue;
         let relic = items.find((a) => a.type === 'relic');
         relic.name = pick(QUESTS.relic.names) + ' ' + nameOf(r) + 'а';
@@ -1099,7 +1118,7 @@
         d = world(),
         nearest = 2.501,
         best = null;
-      syncCamera(p);
+      syncCamera(p, true);
       gaze.setFromCamera({ x: 0, y: 0 }, camera);
       for (let a of [...gates(d), ...(d.npcs || []), ...d.items, ...d.doors, ...d.props]) {
         if (a.broken || a.open === 1 || dist(p, a) > 3.4) continue;
@@ -1114,7 +1133,7 @@
           door ? 0.17 : item ? (a.base ? 0.22 : 0.39) : npc ? 0.39 : 0.66,
         );
         probe.rotation.y = door ? (a.rot ?? (a.open != null && !d.tiles[index(a) + 1] ? 0 : PI / 2)) : 0;
-        probe.position.set(a.x, floorAt(a.x, a.y) + (a.base || 0) + h / 2, a.y);
+        probe.position.set(a.x, (door ? ground(d, a.x, a.y) : floorAt(a.x, a.y)) + (a.base || 0) + h / 2, a.y);
         probe.updateMatrixWorld();
         const hit = gaze.intersectObject(probe, false)[0];
         if (!hit || hit.distance >= nearest) continue;
@@ -1136,6 +1155,7 @@
     }
     function label(a) {
       if (a.type === 'npc') return (a.host ? 'Трактирщик · ' : a.guard ? 'Стражник · ' : '') + a.name;
+      if (a.type === 'oil') return 'Масляная бочка · осмотреть';
       if (a.type === 'gate')
         return (
           {
@@ -1324,7 +1344,7 @@
         start = { x: door.x + sin(door.rot) * 1.25, y: door.y + cos(door.rot) * 1.25, yaw: PI / 2 - door.rot };
       } else if (a.to === 'up') {
         const g = d.gates[0];
-        start = { x: g.x, y: g.y, yaw: 0 };
+        start = { x: g.x + 0.25, y: g.y, yaw: 0 };
       } else if (to === 'crypt') start = { ...d.start, yaw: 0 };
       else start = { x: 19.2, y: 13.5, yaw: PI };
       Object.assign(p, start, { pitch: 0, jump: 0, vy: 0, swing: null, cd: 0, guard: false, moving: false });
@@ -1340,7 +1360,9 @@
       if (S.quest === 3) {
         S.level++;
         S.dungeon = generate(S.seed + S.level, Math.min(12, S.level));
-        S.inn = tavern(S.seed, S.dungeon);
+        // Гости помнят темы беседы. Обновляются только слухи о новом месте.
+        let guests = tavern(S.seed, S.dungeon).npcs;
+        S.inn.npcs.forEach((npc, i) => (npc.rumor = guests[i].rumor));
         S.player.hasKey = false;
         S.player.keysFound = [false, false];
         S.player.relic = false;
@@ -1378,7 +1400,7 @@
         return;
       }
       if (d.props.includes(a)) {
-        if (a.type === 'oil') return note('Осторожно, масло');
+        if (a.type === 'oil') return note('Масло · воспламеняется от огня');
         smash(a);
         if (a.ambush) {
           let e = skeleton({ x: a.x, y: a.y });
@@ -1394,7 +1416,7 @@
         let msg = d.depth
           ? 'Смотритель пишет, что лунный ключ открывает обе двери нижнего зала.'
           : 'На верхнем этаже золотой ключ, у подножия лестницы ищи лунный.';
-        p.books.push(a.name + ' · ' + msg);
+        if (!p.books.includes(a.name + ' · ' + msg)) p.books.push(a.name + ' · ' + msg);
         journal(msg);
         d.items.splice(d.items.indexOf(a), 1);
         return;
@@ -1454,6 +1476,7 @@
           skills: { ...c.skills },
           xp: {},
           keysFound: [false, false],
+          hasKey: false,
           books: [],
           fatigue: 50 + c.endurance,
           maxFatigue: 50 + c.endurance,
@@ -1481,6 +1504,9 @@
         until: 0,
       };
       Object.assign(S.player, S.inn.start);
+      bits = [];
+      shake = 0;
+      acc = 0;
       keys = {};
       events = [];
       explore();
@@ -1619,14 +1645,23 @@
           rate +
           '</p><small>Журнал боя</small><p class="note">' +
           (p.log.slice(0, 4).join('<br>') || 'Записей пока нет') +
-          '</p><button onclick="closeDialog()">J · Вернуться</button>',
+          '</p>' +
+          (p.books.length
+            ? '<details><summary>Прочитанные книги</summary><p class="note">' +
+              p.books.join('<br>') +
+              '</p></details>'
+            : '') +
+          '<button onclick="closeDialog()">J · Вернуться</button>',
       );
+    }
+    function armorRating(p) {
+      return p.armor * (0.75 + p.skills.armor / 200);
     }
     function hurt(n) {
       let p = S.player;
       if (p.hp <= 0) return;
       if (p.armor) train('armor');
-      n *= 1 - (p.armor * (0.75 + p.skills.armor / 200)) / 100;
+      n *= 1 - armorRating(p) / 100;
       if (p.guard) n *= 0.3;
       if (p.fury > 0) n *= p.protection;
       p.hp = Math.max(0, p.hp - n);
@@ -1674,7 +1709,7 @@
           dist(p, a) > near ||
           floorAt(p.x, p.y) + 0.65 + p.jump + Math.tan(p.pitch || 0) * dist(p, a) >
             (a.type === 'skeleton' ? 1.16 : 0.91) ||
-          0.65 + p.jump + Math.tan(p.pitch || 0) * dist(p, a) < -0.24 ||
+          floorAt(p.x, p.y) + 0.65 + p.jump + Math.tan(p.pitch || 0) * dist(p, a) < -0.24 ||
           Math.abs(wrap(angle(p, a) - p.yaw)) > cone ||
           !clear(p, a)
         )
@@ -2431,7 +2466,7 @@
       built = d;
       levelScene.background = new T.Color(0x191927);
       levelScene.fog = new T.FogExp2(0x212332, 0.116);
-      ambient = new T.AmbientLight(0xffead9, 0.26);
+      ambient = new T.AmbientLight(0xffead9, d.rooms ? 0.26 : 0.42);
       skyLight = new T.HemisphereLight(0xa6c8ff, 0x675259, 0.57);
       levelScene.add(ambient, skyLight);
       for (let i = 0; i < 6; i++) {
@@ -2443,6 +2478,27 @@
       levelScene.userData.sky = null;
       if (d.heights) landscape3D(d, root);
       else interior(d, root);
+      if (d.lights.length) {
+        // Все ореолы рисуются одним набором точек.
+        let canvas = sheet(64),
+          ctx = canvas.getContext('2d'),
+          fade = ctx.createRadialGradient(32, 32, 1, 32, 32, 32);
+        fade.addColorStop(0, '#ffba4ec0');
+        fade.addColorStop(0.29, '#fd752644');
+        fade.addColorStop(1, '#ff440000');
+        ctx.fillStyle = fade;
+        ctx.fillRect(0, 0, 64, 64);
+        const glows = new T.PointsMaterial({
+          map: mapTexture(canvas),
+          size: 1.15,
+          blending: T.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+        });
+        materials.set('glows', glows);
+        const geometry = new T.BufferGeometry().setFromPoints(d.lights.map((a) => new T.Vector3(a.x, 1.15, a.y)));
+        root.add(new T.Points(geometry, glows));
+      }
       for (let a of d.lights) {
         let { x, y: z } = a;
         shape(root, 'hex', x, 0.87, z, 0.048, 0.39, 0.048, 0x4d3021);
@@ -2452,9 +2508,9 @@
       }
       bake(root);
     }
-    function syncCamera(p) {
+    function syncCamera(p, aim = false) {
       camera.position.set(p.x, floorAt(p.x, p.y) + 0.65 + p.jump + (p.moving ? 0.009 * sin(p.stride) : 0), p.y);
-      camera.rotation.set(p.pitch + shake * 0.002 * cos(S.tick * 5), -PI / 2 - p.yaw, 0, 'YXZ');
+      camera.rotation.set(p.pitch + (aim ? 0 : shake * 0.002 * cos(S.tick * 5)), -PI / 2 - p.yaw, 0, 'YXZ');
       camera.updateMatrixWorld();
     }
     function lights(d, p) {
@@ -2597,6 +2653,7 @@
           let equip = group(arm, 0, -0.326, 0.115);
           if (s < 0) {
             weapon(equip, 'sword');
+            o.userData.rig.blade = equip;
             equip.rotation.x = 1.13;
           } else shield(equip);
         }
@@ -2617,6 +2674,8 @@
       trunk.rotation.x = 0;
       if (!sk) return;
       arms[1].rotation.x = -0.48;
+      arms[0].rotation.z = a.state === 'windup' ? -0.49 : 0;
+      o.userData.rig.blade.rotation.x = a.state === 'windup' ? 2.27 : 1.13;
       if (a.state === 'windup') {
         arms[0].rotation.x = -1.85 - 1.11 * (1 - a.timer / a.windup);
         trunk.rotation.x = -0.18;
@@ -2657,9 +2716,9 @@
         for (let x of [-0.35, 0.35]) for (let z of [-0.24, 0.24]) box(o, x, 0.21, z, 0.062, 0.42, 0.062, leather);
         box(o, 0, 0.458, 0, 0.34, 0.009, 0.69, 0x852d29);
         for (let z of [-0.35, 0.35]) box(o, 0, 0.372, z, 0.34, 0.177, 0.012, 0x86282d);
-        shape(o, 'hex', -0.28, 0.51, 0.09, 0.079, 0.114, 0.079, brass);
-        shape(o, 'hex', 0.26, 0.547, -0.21, 0.062, 0.19, 0.062, 0xffdfae);
-        shape(o, 'cone', 0.26, 0.677, -0.21, 0.045, 0.089, 0.045, 0xffc054, '!lit');
+        if (!world().rooms) shape(o, 'hex', -0.28, 0.51, 0.09, 0.079, 0.114, 0.079, brass);
+        shape(o, 'hex', -0.33, 0.547, 0.21, 0.062, 0.19, 0.062, 0xffdfae);
+        shape(o, 'cone', -0.33, 0.677, 0.21, 0.045, 0.089, 0.045, 0xffc054, '!lit');
       } else if (t === 'crate') {
         box(o, 0, 0.297, 0, 0.61, 0.594, 0.61, 0xaf7038);
         box(o, 0, 0.297, 0, 0.614, 0.598, 0.614, 0xffffff, 'propcrate');
@@ -2681,9 +2740,10 @@
         box(o, 0, 0.016, 0.005, 0.154, 0.016, 0.21, 0xffdea6);
         box(o, 0, 0.033, 0, 0.038, 0.007, 0.21, brass);
       } else if (a.type === 'key') {
-        shape(o, 'hex', 0, 0.12, 0, 0.041, 0.271, 0.041, 0xffc843, '!lit');
-        box(o, 0.042, 0.032, 0, 0.091, 0.045, 0.028, 0xffcf54, '!lit');
-        shape(o, 'hex', 0, 0.26, 0, 0.146, 0.039, 0.146, 0xffd261, '!lit', PI / 2);
+        let tint = world().depth ? 0x9efdff : 0xffc843;
+        shape(o, 'hex', 0, 0.12, 0, 0.041, 0.271, 0.041, tint, '!lit');
+        box(o, 0.042, 0.032, 0, 0.091, 0.045, 0.028, tint, '!lit');
+        shape(o, 'hex', 0, 0.26, 0, 0.146, 0.039, 0.146, tint, '!lit', PI / 2);
         shape(o, 'hex', 0, 0.26, 0, 0.076, 0.045, 0.076, 0x803e1a, 'flat', PI / 2);
       } else if (a.type === 'tonic') {
         shape(o, 'rock', 0, 0.084, 0, 0.164, 0.172, 0.164, 0xf22732);
@@ -2852,7 +2912,7 @@
         }
         o.position.set(
           a.x,
-          (a.type === 'gate' ? ground(d, a.x, a.y) : floorAt(a.x, a.y)) +
+          (a.type === 'gate' || a.h != null ? ground(d, a.x, a.y) : floorAt(a.x, a.y)) +
             (a.base || 0) +
             (a.h ?? 0) +
             (a.open || 0) * 1.5,
@@ -2867,7 +2927,7 @@
             if (a.type === 'gear') {
               o.rotation.x = -PI / 2;
               o.position.y += 0.037;
-              o.position.z += 0.19;
+              o.position.z += 0.09;
             }
           } else {
             o.position.y += 0.045 + 0.018 * sin(S.time * 3);
@@ -3928,7 +3988,7 @@
         ui.restore();
       }
       for (let [i, id, n] of [
-        [0, 'chest', p.armor + '%'],
+        [0, 'chest', Math.round(armorRating(p)) + '%'],
         [1, 'gold', p.coins],
         [2, 'tonic', p.bottles],
         [3, 'arrows', p.arrows],
@@ -3940,6 +4000,7 @@
       }
       if (p.fury > 0) text('Берсерк · ' + Math.ceil(p.fury) + ' с', x, h - 180, 16);
       if (p.guard) text('Щит поднят', x, h - 180, 16);
+      if (p.swing?.strong) text('Сильный удар', x, h - 134, 15, '#ffcb83');
     }
 
     function status(p, w, h) {
@@ -3990,8 +4051,12 @@
       if (dest) {
         let a = wrap(angle(p, dest) - p.yaw),
           u = clamp(a * 95, -154, 154);
+        if (dist(p, dest) < 2.4 && dungeonPickup(dest) && !focus()) txt += ' ↓';
         text((a < -1.6 ? '‹ ' : '') + txt + (a > 1.6 ? ' ›' : ''), x + u, 72, 13, '#ffcf6a');
       }
+    }
+    function dungeonPickup(a) {
+      return a.type === 'key' || a.type === 'relic';
     }
     function waypoint() {
       let d = world(),
@@ -4021,9 +4086,12 @@
         Math.ceil(hero.mp),
         Math.ceil(hero.rage),
         hero.guard,
+        hero.swing?.strong,
         hero.sneak,
         hero.hasKey,
+        hero.pitch,
         hero.armor,
+        hero.skills.armor,
         hero.coins,
         hero.bottles,
         hero.arrows,
@@ -4086,6 +4154,7 @@
     }
     function dialog(type, title, body) {
       $('panel').scrollTop = 0;
+      $('panel').dataset.kind = type;
       $('panel').className = type === 'bag' ? 'large' : ['new', 'start'].includes(type) ? 'choose' : '';
       paused = true;
       overlay = type;
@@ -4101,6 +4170,8 @@
     }
     function closeDialog() {
       paused = false;
+      acc = 0;
+      last = performance.now();
       hudKey = '';
       overlay = '';
       document.body.classList.remove('choosing');
@@ -4182,10 +4253,41 @@
       if (typeof a === 'string') a = [...S.inn.npcs, ...S.out.npcs].find((n) => n.name === a);
       if (!a || !topics(a).includes(word)) return false;
       a.topics ??= [];
-      if (!a.topics.includes(word)) a.topics.push(word);
+      if (!a.topics.includes(word)) {
+        a.topics.push(word);
+        save();
+      }
       let reply = answer(a, word);
       talk(a, word);
       return reply;
+    }
+    const portraits = new WeakMap();
+    function portrait(npc) {
+      if (portraits.has(npc)) return portraits.get(npc);
+      const canvas = sheet(148),
+        ctx = canvas.getContext('2d'),
+        set = new T.Scene(),
+        lens = new T.PerspectiveCamera(33, 1, 0.01, 2);
+      let model = group(set);
+      figure(model, npc);
+      bake(model);
+      lens.position.set(0.13, 0.88, 0.68);
+      lens.lookAt(0, 0.835, 0);
+      set.background = new T.Color(0x392c2b);
+      let l = new T.DirectionalLight(0xffe6be, 1.2);
+      l.position.set(-1, 1, 2);
+      set.add(l, new T.HemisphereLight(0xffeeba, 0x92725e, 0.7));
+      const size = Math.min(view.height, view.width, 180);
+      renderer.setViewport(0, 0, size, size);
+      renderer.render(set, lens);
+      ctx.drawImage(view, 0, view.height - size, size, size, 0, 0, 148, 148);
+      renderer.setViewport(0, 0, view.width, view.height);
+      disposeGroup(model);
+      canvas.style.cssText =
+        'width:74px;border-radius:50%;border:1px solid #deb879;display:block;margin:0 auto 8px';
+      portraits.set(npc, canvas);
+      drawWorld();
+      return canvas;
     }
     function talk(a, word) {
       let d = S.dungeon,
@@ -4270,6 +4372,7 @@
         (a.guard ? 'Стражник · ' : '') + a.name,
         body + actions.map(([title]) => '<button>' + title + '</button>').join(''),
       );
+      $('panel').prepend(portrait(a));
       let i = 0;
       $('panel')
         .querySelectorAll('button')
@@ -4369,7 +4472,13 @@
         '<h3>Сохранённая игра</h3><p>' +
           slot.state.player.name +
           ' · ' +
-          slot.state.dungeon.title +
+          (slot.state.location === 'crypt'
+            ? slot.state.floor
+              ? slot.state.dungeon.below.title
+              : slot.state.dungeon.title
+            : slot.state[slot.state.location].title) +
+          ' · ' +
+          slot.state.seed +
           '</p><button id="continue">Продолжить ⟶</button><button class="secondary" id="new">Новая игра</button>',
       );
       $('continue').onclick = load;
@@ -4424,7 +4533,7 @@
       }
       dialog(
         'bag',
-        'Снаряжение · броня ' + p.armor + '%',
+        'Снаряжение · броня ' + Math.round(armorRating(p)) + '%',
         '<div class="columns"><div class="doll"><canvas id="figure" width="82" height="88"></canvas></div><div id="bag"></div></div><p class="note">Нажмите на броню, чтобы надеть или снять. Перетащите предмет на пояс или поменяйте слоты местами. Учитывается лучшее оружие каждого вида.</p><div class="bar" id="belt"></div><button onclick="closeDialog()">Вернуться</button>',
       );
       let fig = $('figure').getContext('2d');
@@ -4544,7 +4653,7 @@
         c.fillRect(i % N, Math.floor(i / N), 1, 1);
       }
       for (let a of [...gates(d), ...d.items, ...d.doors])
-        if (d.seen[index(a)]) {
+        if (d.seen[index(a)] && a.open !== 1) {
           c.fillStyle = a.open === 0 ? '#ea6d4e' : '#ffce60';
           c.fillRect(a.x - 0.35, a.y - 0.35, 0.7, 0.7);
         }
@@ -4668,7 +4777,7 @@
       if (!['new', 'start'].includes(overlay)) drawHUD();
     }
     function loop(now) {
-      let dt = Math.min(0.25, (now - last) / 1000);
+      let dt = clamp((now - last) / 1000, 0, 0.25);
       last = now;
       if (!paused && !manual) {
         acc += dt;
@@ -4694,14 +4803,26 @@
     function read() {
       try {
         let a = JSON.parse(localStorage.getItem(saveId));
-        return a?.state?.dungeon && a.state.player && a.state.inn ? a : null;
+        const data = a?.state;
+        if (
+          !data?.player?.skills ||
+          !data.player.keysFound ||
+          data.player.hp <= 0 ||
+          !data.dungeon?.below ||
+          !data.inn ||
+          !data.out ||
+          !data.hut
+        )
+          return null;
+        return ['inn', 'out', 'hut', 'crypt'].includes(data.location) && [0, 1].includes(data.floor) ? a : null;
       } catch {
         return null;
       }
     }
     function save() {
       try {
-        localStorage.setItem(saveId, JSON.stringify({ time: Date.now(), state: S }));
+        if (S.player.hp <= 0) return false;
+        localStorage.setItem(saveId, JSON.stringify({ version: 1, time: Date.now(), state: S }));
         return true;
       } catch {
         note('Ошибка записи сохранения');
@@ -4713,6 +4834,8 @@
       if (!a) return false;
       S = a.state;
       S.player.pitch ??= 0;
+      S.player.hasKey = S.player.keysFound[S.floor] || false;
+      fx.particles = fx.hitstop = fx.shake = 0;
       events = [];
       bits = [];
       shake = 0;
@@ -4731,8 +4854,21 @@
       setTimeout(() => {
         if (overlay !== 'dead' || load()) return;
         S.location = 'inn';
+        S.floor = 0;
+        S.bolts = [];
+        S.bursts = [];
+        bits = [];
+        events = [];
         let p = S.player;
-        Object.assign(p, S.inn.start, { hp: p.max, coins: Math.floor(p.coins / 2) });
+        Object.assign(p, S.inn.start, {
+          hp: p.max,
+          coins: Math.floor(p.coins / 2),
+          jump: 0,
+          vy: 0,
+          guard: false,
+          swing: null,
+          hasKey: p.keysFound[0],
+        });
         closeDialog();
       }, 1300);
     }
@@ -4790,6 +4926,7 @@
         create(S.seed, id);
         if (a === 'crypt') {
           S.location = a;
+          S.quest = 1;
           Object.assign(S.player, S.dungeon.start);
           explore();
         }
