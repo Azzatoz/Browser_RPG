@@ -4555,6 +4555,7 @@
       }
     }
     function save() {
+      if (S.player.hp <= 0) return false;
       try {
         localStorage.setItem(saveId, JSON.stringify({ time: Date.now(), state: S }));
         return true;
